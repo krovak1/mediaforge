@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=MediaForge
+GenericName=Media Converter
+Comment=Kompletní mediální nástroj – video, audio, titulky, ID3
+Exec=mediaforge %F
+Icon=mediaforge
+Terminal=false
+Categories=AudioVideo;Video;Audio;Utility;
+StartupWMClass=MediaForge
+MimeType=video/mp4;video/x-matroska;video/x-msvideo;video/quicktime;audio/mpeg;audio/flac;

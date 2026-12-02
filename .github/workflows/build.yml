@@ -1,0 +1,82 @@
+name: Build MediaForge
+
+# Spustí se pushnutím tagu (např. v1.3) nebo ručně z záložky Actions.
+# Z tagu vznikne i GitHub Release s hotovými soubory ke stažení.
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Závislosti
+        run: python -m pip install pyinstaller PyQt6 mutagen
+
+      - name: Stáhnout ffmpeg
+        shell: pwsh
+        working-directory: windows
+        run: ./fetch_ffmpeg.ps1
+
+      - name: PyInstaller (onefile .exe)
+        working-directory: windows
+        run: pyinstaller --noconfirm mediaforge.spec
+
+      - name: NSIS
+        run: choco install nsis -y --no-progress
+
+      - name: Instalátor
+        shell: pwsh
+        working-directory: windows
+        run: '& "C:\Program Files (x86)\NSIS\makensis.exe" installer.nsi'
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows
+          path: |
+            windows/dist/MediaForge.exe
+            windows/MediaForge-Setup-*.exe
+
+  linux:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: rpmbuild
+        run: sudo apt-get update && sudo apt-get install -y rpm
+
+      - name: DEB + RPM
+        run: |
+          bash linux/build_deb.sh
+          bash linux/build_rpm.sh
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux
+          path: |
+            linux/*.deb
+            linux/*.rpm
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [windows, linux]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+          merge-multiple: true
+
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: artifacts/*

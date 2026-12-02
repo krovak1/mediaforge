@@ -1,0 +1,18 @@
+__pycache__/
+*.pyc
+
+# ffmpeg binárky (155 MB/ks) – GitHub limit je 100 MB na soubor.
+# Stahují se skriptem windows/fetch_ffmpeg.ps1 (lokálně i v GitHub Actions).
+windows/ffmpeg_bin/*.exe
+
+# Výstupy buildů
+windows/build/
+windows/dist/
+windows/*.exe
+linux/*.deb
+linux/*.rpm
+linux/pkgroot_deb/
+linux/rpm_build/_topdir/
+
+# Hotové balíčky ke stažení (přikládají se k GitHub Release, ne do gitu)
+release/
