@@ -111,6 +111,52 @@ def _light_palette():
         pal.setColor(role, QColor(col))
     return pal
 
+def _dolphin_places():
+    """Místa ze sidebaru Dolphinu (~/.local/share/user-places.xbel) + připojené
+    disky. Qt dialog umí jen lokální složky, proto se přeskočí trash:/, remote:/
+    apod. a položky, které má uživatel v Dolphinu skryté."""
+    from PyQt6.QtCore import QUrl, QStandardPaths, QStorageInfo
+    urls, seen = [], set()
+
+    def add(path):
+        if path and os.path.isdir(path) and path not in seen:
+            seen.add(path); urls.append(QUrl.fromLocalFile(path))
+
+    try:
+        import xml.etree.ElementTree as ET
+        xbel = os.path.join(
+            QStandardPaths.writableLocation(QStandardPaths.StandardLocation.GenericDataLocation),
+            "user-places.xbel")
+        if os.path.exists(xbel):
+            from urllib.parse import unquote, urlparse
+            for bm in ET.parse(xbel).getroot().iter("bookmark"):
+                href = bm.get("href", "")
+                if not href.startswith("file:"):
+                    continue
+                hidden = False
+                for el in bm.iter():
+                    if el.tag.endswith("IsHidden") and (el.text or "").strip().lower() == "true":
+                        hidden = True
+                if not hidden:
+                    add(unquote(urlparse(href).path))
+    except Exception:
+        pass
+    if not urls:   # bez Dolphinu: běžné složky uživatele
+        SL = QStandardPaths.StandardLocation
+        for loc in (SL.HomeLocation, SL.DesktopLocation, SL.DocumentsLocation,
+                    SL.DownloadLocation, SL.MusicLocation, SL.PicturesLocation,
+                    SL.MoviesLocation):
+            add(QStandardPaths.writableLocation(loc))
+    add("/")
+    try:   # připojené disky / USB (sekce „Zařízení“ v Dolphinu)
+        for v in QStorageInfo.mountedVolumes():
+            rp = v.rootPath()
+            if v.isValid() and v.isReady() and rp.startswith(("/run/media", "/media", "/mnt")):
+                add(rp)
+    except Exception:
+        pass
+    return urls
+
 def _make_dialog(parent=None, caption="", directory="", filter=""):
     """Souborový dialog, který je VŽDY světlý.
     Windows: nativní Průzkumník (světlý díky SetPreferredAppMode).
@@ -121,6 +167,10 @@ def _make_dialog(parent=None, caption="", directory="", filter=""):
         dlg.setOption(QFileDialog.Option.DontUseNativeDialog, True)
         dlg.setPalette(_light_palette())
         dlg.setStyleSheet(_LIGHT_DLG_QSS)
+        try:
+            dlg.setSidebarUrls(_dolphin_places())
+        except Exception:
+            pass
     return dlg
 
 def _pick_open_files(parent=None, caption="", directory="", filter="", **kw):
