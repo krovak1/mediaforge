@@ -4,7 +4,7 @@
 #  Vyžaduje: rpmbuild  (balíček "rpm-build" / "rpm")
 #
 #  Použití:  ./build_rpm.sh
-#  Výstup:   mediaforge-1.3-1.noarch.rpm
+#  Výstup:   mediaforge-2.0-1.noarch.rpm
 # ════════════════════════════════════════════════════════════════════════
 set -e
 

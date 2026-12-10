@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# MediaForge v1.0
+# MediaForge v2.0
 # Autor: Marek Chromý
 # Licence: MIT
 
@@ -28,10 +28,10 @@ from PyQt6.QtWidgets import (
     QListWidget, QListWidgetItem, QGroupBox, QSplitter, QFrame,
     QMessageBox, QSpinBox, QCheckBox, QTextEdit, QLineEdit,
     QAbstractItemView, QTableWidget, QTableWidgetItem, QHeaderView,
-    QScrollArea, QGridLayout, QSizePolicy, QStackedWidget
+    QScrollArea, QGridLayout, QSizePolicy, QStackedWidget, QSlider
 )
-from PyQt6.QtCore import Qt, QThread, pyqtSignal, QSize, QUrl, QMimeData, QTimer, QPoint
-from PyQt6.QtGui import QFont, QColor, QDragEnterEvent, QDropEvent, QPainter, QLinearGradient, QBrush, QPen, QIcon, QPixmap, QPolygon
+from PyQt6.QtCore import Qt, QThread, pyqtSignal, QSize, QUrl, QMimeData, QTimer, QPoint, QPointF, QRectF
+from PyQt6.QtGui import QFont, QColor, QDragEnterEvent, QDropEvent, QPainter, QLinearGradient, QBrush, QPen, QIcon, QPixmap, QPolygon, QPolygonF, QPainterPath
 
 
 # ══════════════════════════════════════════════════════════════════════════════
@@ -80,20 +80,78 @@ def _force_light_native_dialogs():
 #  Výběrová okna souborů – zpátky na nativní (Explorer-style) dialog na všech
 #  platformách; světlé barvy na Windows zajišťuje _force_light_native_dialogs().
 # ══════════════════════════════════════════════════════════════════════════════
-def _dlg_opts():
-    return QFileDialog.Option(0)
+_LIGHT_DLG_QSS = """
+QDialog, QWidget { background:#f3ebe4; color:#2b2420; }
+QLineEdit, QComboBox, QListView, QTreeView, QTableView, QAbstractItemView {
+    background:#fffdfa; color:#2b2420; border:1px solid #d9cbbf; border-radius:6px;
+    selection-background-color:#e05800; selection-color:#ffffff; }
+QHeaderView::section { background:#f3ebe4; color:#2b2420; border:none; padding:4px; }
+QPushButton, QToolButton { background:#fbf6f1; color:#2b2420; border:1px solid #d9cbbf;
+    border-radius:8px; padding:5px 14px; min-height:22px; }
+QPushButton:hover, QToolButton:hover { border-color:#e05800; }
+QPushButton:default { background:#e05800; color:#ffffff; border-color:#e05800; }
+QSplitter::handle { background:#d9cbbf; }
+QScrollBar:vertical { background:#f3ebe4; width:10px; }
+QScrollBar::handle:vertical { background:#cdbcae; border-radius:5px; min-height:24px; }
+QScrollBar:horizontal { background:#f3ebe4; height:10px; }
+QScrollBar::handle:horizontal { background:#cdbcae; border-radius:5px; min-width:24px; }
+QScrollBar::add-line, QScrollBar::sub-line { width:0; height:0; }
+"""
 
-def _pick_open_files(*args, **kwargs):
-    kwargs.setdefault("options", _dlg_opts())
-    return QFileDialog.getOpenFileNames(*args, **kwargs)
+def _light_palette():
+    from PyQt6.QtGui import QPalette, QColor
+    pal = QPalette()
+    for role, col in (
+        (QPalette.ColorRole.Window, "#f3ebe4"), (QPalette.ColorRole.WindowText, "#2b2420"),
+        (QPalette.ColorRole.Base, "#fffdfa"), (QPalette.ColorRole.AlternateBase, "#fbf6f1"),
+        (QPalette.ColorRole.Text, "#2b2420"), (QPalette.ColorRole.Button, "#fbf6f1"),
+        (QPalette.ColorRole.ButtonText, "#2b2420"), (QPalette.ColorRole.Highlight, "#e05800"),
+        (QPalette.ColorRole.HighlightedText, "#ffffff"),
+    ):
+        pal.setColor(role, QColor(col))
+    return pal
 
-def _pick_open_file(*args, **kwargs):
-    kwargs.setdefault("options", _dlg_opts())
-    return QFileDialog.getOpenFileName(*args, **kwargs)
+def _make_dialog(parent=None, caption="", directory="", filter=""):
+    """Souborový dialog, který je VŽDY světlý.
+    Windows: nativní Průzkumník (světlý díky SetPreferredAppMode).
+    Linux/macOS: vlastní Qt dialog s pevnou světlou paletou (nativní KDE dialog
+    by jinak následoval tmavý motiv Plasmy)."""
+    dlg = QFileDialog(parent, caption, directory, filter)
+    if platform.system() != "Windows":
+        dlg.setOption(QFileDialog.Option.DontUseNativeDialog, True)
+        dlg.setPalette(_light_palette())
+        dlg.setStyleSheet(_LIGHT_DLG_QSS)
+    return dlg
 
-def _pick_dir(*args, **kwargs):
-    kwargs.setdefault("options", _dlg_opts())
-    return QFileDialog.getExistingDirectory(*args, **kwargs)
+def _pick_open_files(parent=None, caption="", directory="", filter="", **kw):
+    if platform.system() == "Windows":
+        return QFileDialog.getOpenFileNames(parent, caption, directory, filter, **kw)
+    dlg = _make_dialog(parent, caption, directory, filter)
+    dlg.setFileMode(QFileDialog.FileMode.ExistingFiles)
+    dlg.setAcceptMode(QFileDialog.AcceptMode.AcceptOpen)
+    if dlg.exec():
+        return dlg.selectedFiles(), dlg.selectedNameFilter()
+    return [], ""
+
+def _pick_open_file(parent=None, caption="", directory="", filter="", **kw):
+    if platform.system() == "Windows":
+        return QFileDialog.getOpenFileName(parent, caption, directory, filter, **kw)
+    dlg = _make_dialog(parent, caption, directory, filter)
+    dlg.setFileMode(QFileDialog.FileMode.ExistingFile)
+    dlg.setAcceptMode(QFileDialog.AcceptMode.AcceptOpen)
+    if dlg.exec():
+        return (dlg.selectedFiles() or [""])[0], dlg.selectedNameFilter()
+    return "", ""
+
+def _pick_dir(parent=None, caption="", directory="", **kw):
+    if platform.system() == "Windows":
+        return QFileDialog.getExistingDirectory(parent, caption, directory)
+    dlg = _make_dialog(parent, caption, directory)
+    dlg.setFileMode(QFileDialog.FileMode.Directory)
+    dlg.setOption(QFileDialog.Option.ShowDirsOnly, True)
+    if dlg.exec():
+        return (dlg.selectedFiles() or [""])[0]
+    return ""
 
 
 # ══════════════════════════════════════════════════════════════════════════════
@@ -102,43 +160,43 @@ def _pick_dir(*args, **kwargs):
 
 THEMES = {
     "dark": {
-        "bg":          "#0f0f13", "bg2":         "#17171d",
-        "panel":       "#1c1c24", "card":        "#23232e",
-        "card2":       "#2a2a38", "border":      "#2e2e3e",
-        "border2":     "#3a3a50", "accent":      "#FF6B00",
-        "accent_h":    "#FF8C33", "accent_dim":  "#3a1800",
-        "accent_text": "#FFB370", "text":        "#eeeef2",
-        "text2":       "#aaaabc", "muted":       "#666680",
+        "bg":          "#0c0c10", "bg2":         "#121218",
+        "panel":       "#15151c", "card":        "#1a1a22",
+        "card2":       "#22222d", "field":       "#14141b",
+        "border":      "#2a2a37", "border2":     "#383849",
+        "accent":      "#ff6b00", "accent_h":    "#ff9a4d",
+        "accent_dim":  "#2e1c10", "accent_text": "#ffb27a",
+        "text":        "#eeeef3", "text2":       "#a9a9bd", "muted": "#6c6c85",
         "success":     "#34d399", "error":       "#f87171",
         "warning":     "#fbbf24", "info":        "#60a5fa",
-        "sidebar_bg":  "#13131a", "sidebar_w":   "210",
-        "scroll_h":    "#3a3a50",
+        "sidebar_bg":  "#121218", "sidebar_w":   "236",
+        "scroll_h":    "#383849",
     },
     "grey": {
-        "bg":          "#1e1e21", "bg2":         "#252529",
-        "panel":       "#2c2c31", "card":        "#34343a",
-        "card2":       "#3c3c44", "border":      "#44444e",
-        "border2":     "#555560", "accent":      "#FF6B00",
-        "accent_h":    "#FF8C33", "accent_dim":  "#3a1a00",
-        "accent_text": "#FFB880", "text":        "#e8e8ec",
-        "text2":       "#a8a8b8", "muted":       "#737380",
+        "bg":          "#1d1d20", "bg2":         "#232327",
+        "panel":       "#2a2a2f", "card":        "#2b2b30",
+        "card2":       "#34343a", "field":       "#242428",
+        "border":      "#3d3d45", "border2":     "#4e4e58",
+        "accent":      "#ff6b00", "accent_h":    "#ff9a4d",
+        "accent_dim":  "#3b2412", "accent_text": "#ffb880",
+        "text":        "#e8e8ec", "text2":       "#a8a8b8", "muted": "#7a7a88",
         "success":     "#4ade80", "error":       "#f87171",
         "warning":     "#fbbf24", "info":        "#93c5fd",
-        "sidebar_bg":  "#1a1a1f", "sidebar_w":   "210",
-        "scroll_h":    "#555560",
+        "sidebar_bg":  "#18181b", "sidebar_w":   "236",
+        "scroll_h":    "#55555f",
     },
-    "light": {
-        "bg":          "#f0f0f5", "bg2":         "#fafafa",
-        "panel":       "#ffffff", "card":        "#ffffff",
-        "card2":       "#f5f5fa", "border":      "#dddde8",
-        "border2":     "#c8c8d8", "accent":      "#e05800",
-        "accent_h":    "#FF6B00", "accent_dim":  "#fff0e6",
-        "accent_text": "#c04800", "text":        "#1a1a2e",
-        "text2":       "#44445a", "muted":       "#8888a0",
-        "success":     "#16a34a", "error":       "#dc2626",
+    "light": {   # mušlový odstín, ne čistě bílý
+        "bg":          "#f3ebe4", "bg2":         "#fbf6f1",
+        "panel":       "#fbf6f1", "card":        "#fbf6f1",
+        "card2":       "#f4ece4", "field":       "#fffdfa",
+        "border":      "#e3d6ca", "border2":     "#d2c2b3",
+        "accent":      "#e05800", "accent_h":    "#ff7a1f",
+        "accent_dim":  "#fbe6d6", "accent_text": "#b24400",
+        "text":        "#2b231d", "text2":       "#5c4f45", "muted": "#9a8b7e",
+        "success":     "#15803d", "error":       "#dc2626",
         "warning":     "#d97706", "info":        "#2563eb",
-        "sidebar_bg":  "#e8e8f0", "sidebar_w":   "210",
-        "scroll_h":    "#b8b8cc",
+        "sidebar_bg":  "#ece2d9", "sidebar_w":   "236",
+        "scroll_h":    "#cdbfb1",
     },
 }
 
@@ -153,122 +211,133 @@ def set_theme(name: str):
 
 def build_stylesheet():
     t = C
+    grad = (f"qlineargradient(x1:0,y1:0,x2:0,y2:1,stop:0 {t['accent_h']},stop:1 {t['accent']})")
+    grad_h = (f"qlineargradient(x1:0,y1:0,x2:0,y2:1,stop:0 #ffae6b,stop:1 {t['accent_h']})")
     return (
-        f"QMainWindow, QDialog, QWidget {{"
-        f"background-color:{t['bg']};color:{t['text']};"
-        f"font-family:'Segoe UI','Ubuntu','Noto Sans',sans-serif;font-size:13px;}}\n"
+        f"QWidget{{background-color:transparent;color:{t['text']};"
+        f"font-family:'Inter','Segoe UI','Ubuntu','Noto Sans',sans-serif;font-size:13px;}}\n"
+        f"QMainWindow, QDialog{{background-color:{t['bg']};}}\n"
 
+        # ── Karty (skupiny nastavení) ─────────────────────────────────────────
         f"QGroupBox{{background-color:{t['card']};border:1px solid {t['border']};"
-        f"border-radius:12px;margin-top:18px;padding:14px 12px 10px 12px;}}\n"
-        f"QGroupBox::title{{subcontrol-origin:margin;left:14px;top:0px;padding:2px 8px;"
-        f"background-color:{t['card']};color:{t['accent_text']};font-size:10px;"
-        f"font-weight:700;letter-spacing:1.2px;border-radius:4px;}}\n"
+        f"border-radius:16px;margin-top:0px;padding:40px 16px 14px 16px;}}\n"
+        f"QGroupBox::title{{subcontrol-origin:padding;subcontrol-position:top left;"
+        f"left:18px;top:14px;padding:0;background-color:transparent;"
+        f"color:{t['muted']};font-size:11px;font-weight:700;}}\n"
 
+        # ── Tlačítka ─────────────────────────────────────────────────────────
         f"QPushButton{{background-color:{t['card2']};color:{t['text']};"
-        f"border:1px solid {t['border']};border-radius:8px;padding:7px 16px;"
-        f"font-size:13px;min-height:32px;}}\n"
-        f"QPushButton:hover{{background-color:{t['border2']};border-color:{t['accent']};"
-        f"color:{t['accent_h']};}}\n"
+        f"border:1px solid {t['border2']};border-radius:10px;padding:7px 16px;"
+        f"font-size:13px;font-weight:600;min-height:34px;}}\n"
+        f"QPushButton:hover{{border-color:{t['accent']};color:{t['accent_text']};}}\n"
         f"QPushButton:pressed{{background-color:{t['accent_dim']};border-color:{t['accent']};}}\n"
         f"QPushButton:disabled{{background-color:{t['card']};color:{t['muted']};"
         f"border-color:{t['border']};}}\n"
-        f"QPushButton#primary{{background:qlineargradient(x1:0,y1:0,x2:1,y2:0,"
-        f"stop:0 {t['accent']},stop:1 {t['accent_h']});color:white;border:none;"
-        f"font-weight:700;font-size:14px;min-height:40px;border-radius:10px;}}\n"
-        f"QPushButton#primary:hover{{background:qlineargradient(x1:0,y1:0,x2:1,y2:0,"
-        f"stop:0 {t['accent_h']},stop:1 #FFAA55);}}\n"
+        f"QPushButton#primary{{background:{grad};color:white;border:none;"
+        f"font-weight:700;font-size:15px;min-height:44px;border-radius:12px;padding:8px 26px;}}\n"
+        f"QPushButton#primary:hover{{background:{grad_h};color:white;}}\n"
+        f"QPushButton#primary:pressed{{background:{t['accent']};}}\n"
         f"QPushButton#primary:disabled{{background:{t['accent_dim']};color:{t['muted']};}}\n"
         f"QPushButton#danger{{background-color:transparent;color:{t['error']};"
-        f"border:1px solid {t['error']};border-radius:8px;}}\n"
-        f"QPushButton#danger:hover{{background-color:{t['error']};color:white;}}\n"
+        f"border:1px solid {t['border2']};border-radius:10px;}}\n"
+        f"QPushButton#danger:hover{{background-color:{t['error']};color:white;"
+        f"border-color:{t['error']};}}\n"
+        f"QPushButton#danger:disabled{{background-color:transparent;color:{t['muted']};"
+        f"border-color:{t['border']};}}\n"
         f"QPushButton#pill{{background-color:{t['card2']};color:{t['text2']};"
         f"border:1px solid {t['border']};border-radius:16px;padding:5px 14px;"
         f"font-size:12px;min-height:28px;}}\n"
         f"QPushButton#pill:hover{{background-color:{t['accent_dim']};"
         f"border-color:{t['accent']};color:{t['accent_text']};}}\n"
-        f"QPushButton#pill_active{{background:qlineargradient(x1:0,y1:0,x2:1,y2:0,"
-        f"stop:0 {t['accent']},stop:1 {t['accent_h']});color:white;border:none;"
+        f"QPushButton#pill_active{{background:{grad};color:white;border:none;"
         f"border-radius:16px;padding:5px 14px;font-size:12px;font-weight:600;min-height:28px;}}\n"
 
-        f"QComboBox{{background-color:{t['card2']};border:1px solid {t['border']};"
-        f"border-radius:8px;padding:6px 12px;color:{t['text']};min-height:32px;}}\n"
-        f"QComboBox:hover{{border-color:{t['accent']};}}\n"
-        f"QComboBox:focus{{border-color:{t['accent_h']};}}\n"
+        # ── Výběry a vstupy ───────────────────────────────────────────────────
+        f"QComboBox{{background-color:{t['field']};border:1px solid {t['border']};"
+        f"border-radius:10px;padding:6px 12px;color:{t['text']};min-height:36px;}}\n"
+        f"QComboBox:hover{{border-color:{t['border2']};}}\n"
+        f"QComboBox:focus,QComboBox:on{{border-color:{t['accent']};}}\n"
         f"QComboBox::drop-down{{border:none;width:28px;}}\n"
         f"QComboBox QAbstractItemView{{background-color:{t['card']};border:1px solid {t['border2']};"
-        f"border-radius:8px;outline:none;padding:4px;"
-        f"selection-background-color:{t['accent_dim']};selection-color:{t['accent_h']};}}\n"
+        f"border-radius:10px;outline:none;padding:4px;"
+        f"selection-background-color:{t['accent_dim']};selection-color:{t['accent_text']};}}\n"
 
-        f"QListWidget{{background-color:{t['bg2']};border:1px solid {t['border']};"
-        f"border-radius:10px;outline:none;padding:4px;}}\n"
-        f"QListWidget::item{{background-color:{t['card']};border:1px solid transparent;"
-        f"border-radius:7px;padding:8px 12px;margin:2px 1px;color:{t['text']};}}\n"
-        f"QListWidget::item:selected{{background-color:{t['accent_dim']};"
-        f"border:1px solid {t['accent']};color:{t['accent_h']};}}\n"
-        f"QListWidget::item:hover:!selected{{background-color:{t['card2']};"
-        f"border-color:{t['border2']};}}\n"
-
-        f"QProgressBar{{background-color:{t['card2']};border:none;border-radius:6px;"
-        f"height:8px;text-align:center;color:transparent;}}\n"
-        f"QProgressBar::chunk{{background:qlineargradient(x1:0,y1:0,x2:1,y2:0,"
-        f"stop:0 {t['accent']},stop:0.6 {t['accent_h']},stop:1 #FFB870);"
-        f"border-radius:6px;}}\n"
-
-        f"QLineEdit,QSpinBox{{background-color:{t['card2']};border:1px solid {t['border']};"
-        f"border-radius:8px;padding:6px 12px;color:{t['text']};min-height:32px;"
-        f"selection-background-color:{t['accent_dim']};}}\n"
-        f"QLineEdit:focus,QSpinBox:focus{{border:1.5px solid {t['accent']};"
-        f"background-color:{t['card']};}}\n"
-        f"QLineEdit:hover,QSpinBox:hover{{border-color:{t['border2']};}}\n"
+        f"QLineEdit,QSpinBox,QDoubleSpinBox{{background-color:{t['field']};"
+        f"border:1px solid {t['border']};border-radius:10px;padding:6px 12px;"
+        f"color:{t['text']};min-height:36px;selection-background-color:{t['accent']};"
+        f"selection-color:white;}}\n"
+        f"QLineEdit:focus,QSpinBox:focus,QDoubleSpinBox:focus{{border:1px solid {t['accent']};}}\n"
+        f"QLineEdit:hover,QSpinBox:hover,QDoubleSpinBox:hover{{border-color:{t['border2']};}}\n"
         f"QSpinBox::up-button,QSpinBox::down-button{{background-color:transparent;"
         f"border:none;width:18px;border-radius:4px;}}\n"
         f"QSpinBox::up-button:hover,QSpinBox::down-button:hover{{"
         f"background-color:{t['accent_dim']};}}\n"
 
-        f"QTextEdit{{background-color:{t['bg2']};border:1px solid {t['border']};"
-        f"border-radius:10px;color:{t['text']};"
-        f"font-family:'JetBrains Mono','Fira Code','Courier New',monospace;"
-        f"font-size:11px;padding:6px;selection-background-color:{t['accent_dim']};}}\n"
+        # ── Seznamy souborů (řádky jako karty) ─────────────────────────────────
+        f"QListWidget{{background-color:{t['card']};border:1px solid {t['border']};"
+        f"border-radius:16px;outline:none;padding:8px;}}\n"
+        f"QListWidget::item{{background-color:{t['field']};border:1px solid {t['border']};"
+        f"border-radius:12px;padding:11px 14px;margin:3px 2px;color:{t['text']};}}\n"
+        f"QListWidget::item:selected{{background-color:{t['accent_dim']};"
+        f"border:1px solid {t['accent']};color:{t['accent_text']};}}\n"
+        f"QListWidget::item:hover:!selected{{border-color:{t['border2']};"
+        f"background-color:{t['card2']};}}\n"
 
-        f"QCheckBox{{spacing:8px;color:{t['text']};}}\n"
+        f"QProgressBar{{background-color:{t['field']};border:1px solid {t['border']};"
+        f"border-radius:7px;height:12px;text-align:center;color:transparent;}}\n"
+        f"QProgressBar::chunk{{background:qlineargradient(x1:0,y1:0,x2:1,y2:0,"
+        f"stop:0 {t['accent']},stop:1 {t['accent_h']});border-radius:6px;}}\n"
+
+        f"QTextEdit,QPlainTextEdit{{background-color:{t['card']};border:1px solid {t['border']};"
+        f"border-radius:16px;color:{t['text2']};"
+        f"font-family:'JetBrains Mono','Fira Code','DejaVu Sans Mono','Consolas',monospace;"
+        f"font-size:12px;padding:10px 12px;selection-background-color:{t['accent']};"
+        f"selection-color:white;}}\n"
+
+        f"QCheckBox{{spacing:10px;color:{t['text']};}}\n"
         f"QCheckBox::indicator{{width:18px;height:18px;border:1.5px solid {t['border2']};"
-        f"border-radius:5px;background-color:{t['card2']};}}\n"
+        f"border-radius:6px;background-color:{t['field']};}}\n"
         f"QCheckBox::indicator:hover{{border-color:{t['accent']};}}\n"
-        f"QCheckBox::indicator:checked{{background:qlineargradient(x1:0,y1:0,x2:1,y2:1,"
-        f"stop:0 {t['accent']},stop:1 {t['accent_h']});border-color:{t['accent']};}}\n"
+        f"QCheckBox::indicator:checked{{background:{grad};border-color:{t['accent']};}}\n"
+        f"QRadioButton{{spacing:10px;color:{t['text']};}}\n"
 
-        f"QTableWidget{{background-color:{t['bg2']};border:1px solid {t['border']};"
-        f"border-radius:10px;gridline-color:{t['border']};outline:none;}}\n"
+        f"QTableWidget{{background-color:{t['card']};border:1px solid {t['border']};"
+        f"border-radius:14px;gridline-color:{t['border']};outline:none;}}\n"
         f"QTableWidget::item{{padding:6px 10px;border:none;}}\n"
         f"QTableWidget::item:selected{{background-color:{t['accent_dim']};"
-        f"color:{t['accent_h']};}}\n"
+        f"color:{t['accent_text']};}}\n"
         f"QHeaderView::section{{background-color:{t['card']};color:{t['muted']};"
         f"border:none;border-bottom:1px solid {t['border']};padding:8px 10px;"
-        f"font-size:10px;font-weight:700;letter-spacing:0.8px;}}\n"
+        f"font-size:11px;font-weight:700;}}\n"
         f"QHeaderView{{background-color:transparent;border-radius:10px;}}\n"
 
-        f"QSplitter::handle{{background-color:{t['border']};width:1px;height:1px;}}\n"
+        f"QSplitter::handle{{background-color:{t['border']};border-radius:3px;}}\n"
+        f"QSplitter::handle:hover{{background-color:{t['accent']};}}\n"
 
-        f"QScrollBar:vertical{{background:transparent;width:6px;border-radius:3px;margin:0;}}\n"
-        f"QScrollBar::handle:vertical{{background:{t['scroll_h']};border-radius:3px;min-height:24px;}}\n"
+        f"QScrollBar:vertical{{background:transparent;width:8px;margin:2px;}}\n"
+        f"QScrollBar::handle:vertical{{background:{t['scroll_h']};border-radius:4px;min-height:28px;}}\n"
         f"QScrollBar::handle:vertical:hover{{background:{t['accent']};}}\n"
         f"QScrollBar::add-line:vertical,QScrollBar::sub-line:vertical{{height:0;}}\n"
-        f"QScrollBar:horizontal{{background:transparent;height:6px;border-radius:3px;}}\n"
-        f"QScrollBar::handle:horizontal{{background:{t['scroll_h']};border-radius:3px;min-width:24px;}}\n"
+        f"QScrollBar:horizontal{{background:transparent;height:8px;margin:2px;}}\n"
+        f"QScrollBar::handle:horizontal{{background:{t['scroll_h']};border-radius:4px;min-width:28px;}}\n"
         f"QScrollBar::handle:horizontal:hover{{background:{t['accent']};}}\n"
         f"QScrollBar::add-line:horizontal,QScrollBar::sub-line:horizontal{{width:0;}}\n"
+        f"QScrollArea{{border:none;background:transparent;}}\n"
+        f"QSlider::groove:horizontal{{height:6px;background:{t['border2']};border-radius:3px;}}\n"
+        f"QSlider::sub-page:horizontal{{background:qlineargradient(x1:0,y1:0,x2:1,y2:0,stop:0 {t['accent']},stop:1 {t['accent_h']});border-radius:3px;}}\n"
+        f"QSlider::handle:horizontal{{background:white;border:3px solid {t['accent']};width:12px;height:12px;margin:-7px 0;border-radius:9px;}}\n"
 
-        f"QLabel#title{{font-size:17px;font-weight:700;color:{t['text']};}}\n"
-        f"QLabel#subtitle{{font-size:11px;color:{t['muted']};}}\n"
+        f"QLabel#title{{font-size:24px;font-weight:700;color:{t['text']};}}\n"
+        f"QLabel#subtitle{{font-size:13px;color:{t['muted']};}}\n"
         f"QLabel#muted{{color:{t['muted']};font-size:12px;}}\n"
         f"QLabel#ok{{color:{t['success']};font-weight:600;}}\n"
         f"QLabel#err{{color:{t['error']};font-weight:600;}}\n"
         f"QLabel#warn{{color:{t['warning']};font-weight:600;}}\n"
         f"QLabel#badge{{background-color:{t['accent_dim']};color:{t['accent_text']};"
-        f"border-radius:8px;padding:2px 8px;font-size:10px;font-weight:700;}}\n"
+        f"border-radius:9px;padding:2px 9px;font-size:11px;font-weight:700;}}\n"
         f"QFrame#separator{{background-color:{t['border']};max-height:1px;min-height:1px;}}\n"
         f"QToolTip{{background-color:{t['card']};color:{t['text']};"
-        f"border:1px solid {t['border2']};border-radius:6px;padding:4px 8px;font-size:12px;}}\n"
+        f"border:1px solid {t['border2']};border-radius:8px;padding:5px 9px;font-size:12px;}}\n"
     )
 
 STYLESHEET = build_stylesheet()
@@ -577,7 +646,7 @@ def _make_fallback_icon():
 #  SIDEBAR  –  Fluent/Plasma styl s přepínačem témat
 # ══════════════════════════════════════════════════════════════════════════════
 
-APP_VERSION = "1.3"
+APP_VERSION = "2.0"
 APP_AUTHOR  = "Marek Chromý"
 
 MODULES = [
@@ -590,76 +659,138 @@ MODULES = [
 ]
 
 
+def paint_nav_icon(p, idx, x, y, size, color, width=1.8):
+    """Čárové ikony modulů (mřížka 24×24) – kreslené QPainterem, bez QtSvg."""
+    p.save()
+    p.translate(x, y)
+    p.scale(size / 24.0, size / 24.0)
+    pen = QPen(QColor(color), width)
+    pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+    pen.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
+    p.setPen(pen)
+    p.setBrush(Qt.BrushStyle.NoBrush)
+    P = QPointF
+    if idx == 0:      # Video
+        p.drawRoundedRect(QRectF(3, 5, 18, 14), 3, 3)
+        p.drawPolygon(QPolygonF([P(10, 9.5), P(10, 14.5), P(14.5, 12)]))
+    elif idx == 1:    # Titulky
+        p.drawRoundedRect(QRectF(3, 5, 18, 14), 3, 3)
+        for a, b in (((7, 11), (10, 11)), ((13, 11), (17, 11)),
+                     ((7, 15), (12, 15)), ((14, 15), (17, 15))):
+            p.drawLine(P(*a), P(*b))
+    elif idx == 2:    # Audio
+        path = QPainterPath()
+        path.moveTo(9, 18); path.lineTo(9, 6); path.lineTo(19, 4); path.lineTo(19, 16)
+        p.drawPath(path)
+        p.drawEllipse(P(6.5, 18), 2.5, 2.5)
+        p.drawEllipse(P(16.5, 16), 2.5, 2.5)
+    elif idx == 3:    # MP3 Batch (krabice)
+        p.drawPolygon(QPolygonF([P(3, 8), P(12, 3), P(21, 8), P(21, 16), P(12, 21), P(3, 16)]))
+        p.drawPolyline(QPolygonF([P(3, 8), P(12, 13), P(21, 8)]))
+        p.drawLine(P(12, 13), P(12, 21))
+    elif idx == 4:    # MKV Titulky (dokument)
+        p.drawPolygon(QPolygonF([P(6, 3), P(14, 3), P(19, 8), P(19, 21), P(6, 21)]))
+        p.drawPolyline(QPolygonF([P(14, 3), P(14, 8), P(19, 8)]))
+        p.drawLine(P(9, 13), P(16, 13)); p.drawLine(P(9, 17), P(14, 17))
+    else:             # Překlad (glóbus)
+        p.drawEllipse(P(12, 12), 9, 9)
+        p.drawLine(P(3, 12), P(21, 12))
+        for sgn in (1, -1):
+            path = QPainterPath()
+            path.moveTo(12, 3)
+            path.cubicTo(12 + 3 * sgn, 6.5, 12 + 3 * sgn, 17.5, 12, 21)
+            p.drawPath(path)
+    p.restore()
+
+
 class SidebarButton(QPushButton):
     def __init__(self, emoji, label, tooltip, index, parent=None):
         super().__init__(parent)
         self.index = index
+        self._label = label
+        self._active = False
         self.setToolTip(tooltip)
         self.setCheckable(True)
-        self.setFixedHeight(52)
+        self.setFixedHeight(44)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
-
-        lay = QHBoxLayout(self)
-        lay.setContentsMargins(18, 0, 14, 0)
-        lay.setSpacing(12)
-
-        self.ico_lbl = QLabel(emoji)
-        self.ico_lbl.setFixedWidth(22)
-        self.ico_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.txt_lbl = QLabel(label)
-        self.txt_lbl.setAlignment(Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft)
-
-        lay.addWidget(self.ico_lbl)
-        lay.addWidget(self.txt_lbl, 1)
-
-        self._active = False
-        self._refresh_style(False)
+        self.setAttribute(Qt.WidgetAttribute.WA_Hover, True)
+        self.setStyleSheet('QPushButton{background:transparent;border:none;padding:0;min-height:44px;}')
 
     def _refresh_style(self, active):
         self._active = active
-        self.ico_lbl.setStyleSheet(
-            f"font-size: 17px; background: transparent; border: none; color: {C['text']};"
-        )
-        self.txt_lbl.setStyleSheet(
-            f"font-size: 13px; background: transparent; border: none; "
-            f"color: {C['accent_h'] if active else C['text2']}; "
-            f"font-weight: {'600' if active else '400'};"
-        )
-        if active:
-            self.setStyleSheet(
-                f"QPushButton {{ background-color: {C['accent_dim']}; border: none; "
-                f"border-left: 3px solid {C['accent']}; border-radius: 0; "
-                f"text-align: left; padding: 0; }}"
-            )
-        else:
-            self.setStyleSheet(
-                f"QPushButton {{ background-color: transparent; border: none; "
-                f"border-left: 3px solid transparent; border-radius: 0; "
-                f"text-align: left; padding: 0; }} "
-                f"QPushButton:hover {{ background-color: {C['card2']}; "
-                f"border-left: 3px solid {C['border2']}; }}"
-            )
+        self.update()
 
     def set_active(self, active):
         self._refresh_style(active)
 
     def apply_theme(self):
-        self._refresh_style(self._active)
+        self.update()
+
+    def enterEvent(self, e):
+        self.update(); super().enterEvent(e)
+
+    def leaveEvent(self, e):
+        self.update(); super().leaveEvent(e)
+
+    def paintEvent(self, e):
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        w, h = self.width(), self.height()
+        if self._active:
+            p.setPen(Qt.PenStyle.NoPen)
+            p.setBrush(QColor(C["accent_dim"]))
+            p.drawRoundedRect(QRectF(0, 0, w, h), 11, 11)
+            p.setBrush(QColor(C["accent"]))
+            p.drawRoundedRect(QRectF(0, 11, 3.5, h - 22), 1.75, 1.75)
+            col = C["accent_text"]
+        elif self.underMouse():
+            p.setPen(Qt.PenStyle.NoPen)
+            p.setBrush(QColor(C["card2"]))
+            p.drawRoundedRect(QRectF(0, 0, w, h), 11, 11)
+            col = C["text"]
+        else:
+            col = C["text2"]
+        paint_nav_icon(p, self.index, 14, (h - 20) / 2.0, 20, col)
+        f = QFont(self.font())
+        f.setPixelSize(14)
+        f.setWeight(QFont.Weight.DemiBold if self._active else QFont.Weight.Medium)
+        p.setFont(f)
+        p.setPen(QColor(col))
+        p.drawText(QRectF(46, 0, w - 52, h),
+                   int(Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft),
+                   self._label)
+        p.end()
 
 
 class ThemeButton(QPushButton):
+    """Segment přepínače motivu (Tmavý / Šedý / Světlý)."""
     def __init__(self, label, theme_key, parent=None):
-        super().__init__(label, parent)
+        super().__init__(parent)
         self.theme_key = theme_key
-        self.setFixedHeight(28)
-        self.setObjectName("pill")
+        self._name = {"dark": "Tmavý", "grey": "Šedý", "light": "Světlý"}[theme_key]
+        self.setText(self._name)
+        self.setFixedHeight(30)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.setToolTip({"dark": "Tmavý", "grey": "Šedý", "light": "Světlý"}[theme_key])
+        self.setToolTip(self._name + " motiv")
+        self._active = False
+        self._style()
+
+    def _style(self):
+        if self._active:
+            self.setStyleSheet(
+                f"QPushButton{{background:{C['accent']};color:white;border:none;"
+                f"border-radius:8px;font-size:12px;font-weight:700;padding:0 4px;min-height:30px;}}"
+            )
+        else:
+            self.setStyleSheet(
+                f"QPushButton{{background:transparent;color:{C['text2']};border:none;"
+                f"border-radius:8px;font-size:12px;font-weight:500;padding:0 4px;min-height:30px;}}"
+                f"QPushButton:hover{{color:{C['accent_text']};background:transparent;}}"
+            )
 
     def set_active(self, active):
-        self.setObjectName("pill_active" if active else "pill")
-        self.style().unpolish(self)
-        self.style().polish(self)
+        self._active = active
+        self._style()
 
 
 class Sidebar(QWidget):
@@ -668,149 +799,157 @@ class Sidebar(QWidget):
 
     def __init__(self):
         super().__init__()
+        self.setObjectName("sidebar")
+        self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
         self.setFixedWidth(int(C["sidebar_w"]))
         self._active_idx   = 0
-        self._active_theme = "light"
+        self._active_theme = _current_theme
         self._setup()
 
     def _setup(self):
-        self._apply_sidebar_bg()
         lay = QVBoxLayout(self)
-        lay.setContentsMargins(0, 0, 0, 0)
+        lay.setContentsMargins(14, 18, 14, 16)
         lay.setSpacing(0)
 
-        # ── Logo area ─────────────────────────────────────────────────────────
+        # ── Logo ────────────────────────────────────────────────────────
         self.logo_w = QWidget()
-        self.logo_w.setFixedHeight(68)
         ll = QHBoxLayout(self.logo_w)
-        ll.setContentsMargins(16, 0, 12, 0)
+        ll.setContentsMargins(6, 2, 6, 18)
         ll.setSpacing(12)
-
         self.icon_lbl = QLabel()
-        self.icon_lbl.setFixedSize(36, 36)
-        self._draw_logo_icon()
-
+        self.icon_lbl.setFixedSize(40, 40)
         title_col = QVBoxLayout()
-        title_col.setSpacing(2)
+        title_col.setSpacing(1)
         title_col.setAlignment(Qt.AlignmentFlag.AlignVCenter)
         self.logo_title = QLabel("MediaForge")
-        self.logo_sub   = QLabel("Media Toolkit")
+        self.logo_sub   = QLabel(f"Media Toolkit · v{APP_VERSION}")
         title_col.addWidget(self.logo_title)
         title_col.addWidget(self.logo_sub)
-
         ll.addWidget(self.icon_lbl)
         ll.addLayout(title_col, 1)
         lay.addWidget(self.logo_w)
 
-        # Tenká linka pod logem
-        self.logo_sep = QFrame()
-        self.logo_sep.setFrameShape(QFrame.Shape.HLine)
+        self.logo_sep = QFrame()          # zachováno kvůli kompatibilitě, skryté
+        self.logo_sep.setFixedHeight(0)
         lay.addWidget(self.logo_sep)
 
-        # ── Sekce nápis ───────────────────────────────────────────────────────
         self.sec_lbl = QLabel("NÁSTROJE")
         lay.addWidget(self.sec_lbl)
 
-        # ── Moduly ────────────────────────────────────────────────────────────
+        # ── Moduly ──────────────────────────────────────────────────────
         self.buttons = []
+        navbox = QVBoxLayout()
+        navbox.setSpacing(4)
         for i, (emoji, label, tooltip) in enumerate(MODULES):
             btn = SidebarButton(emoji, label, tooltip, i)
             btn.clicked.connect(lambda checked, idx=i: self._select(idx))
-            lay.addWidget(btn)
+            navbox.addWidget(btn)
             self.buttons.append(btn)
-
+        lay.addLayout(navbox)
         lay.addStretch()
 
-        # ── Oddělovač ─────────────────────────────────────────────────────────
-        self.bottom_sep = QFrame()
-        self.bottom_sep.setFrameShape(QFrame.Shape.HLine)
+        self.bottom_sep = QFrame()        # kompatibilita, skryté
+        self.bottom_sep.setFixedHeight(0)
         lay.addWidget(self.bottom_sep)
 
-        # ── Přepínač témat ────────────────────────────────────────────────────
-        theme_w = QWidget()
-        theme_w.setStyleSheet("background: transparent; border: none;")
-        tl = QVBoxLayout(theme_w)
-        tl.setContentsMargins(14, 10, 14, 6)
-        tl.setSpacing(6)
-
-        self.theme_title_lbl = QLabel("Motiv")
+        # ── Přepínač motivů ─────────────────────────────────────────────
+        theme_card = QFrame()
+        theme_card.setObjectName("sidecard")
+        tl = QVBoxLayout(theme_card)
+        tl.setContentsMargins(12, 10, 12, 12)
+        tl.setSpacing(8)
+        self.theme_title_lbl = QLabel("MOTIV")
         tl.addWidget(self.theme_title_lbl)
-
-        btns_row = QHBoxLayout()
-        btns_row.setSpacing(5)
+        seg = QFrame()
+        seg.setObjectName("segwrap")
+        sl = QHBoxLayout(seg)
+        sl.setContentsMargins(3, 3, 3, 3)
+        sl.setSpacing(2)
         self.theme_btns = {}
-        for key, lbl in [("dark", "🌙"), ("grey", "🔘"), ("light", "☀️")]:
-            tb = ThemeButton(lbl, key)
+        for key in ("dark", "grey", "light"):
+            tb = ThemeButton("", key)
             tb.clicked.connect(lambda _, k=key: self._change_theme(k))
-            btns_row.addWidget(tb)
+            sl.addWidget(tb)
             self.theme_btns[key] = tb
-        tl.addLayout(btns_row)
-        lay.addWidget(theme_w)
+        tl.addWidget(seg)
+        lay.addWidget(theme_card)
+        lay.addSpacing(10)
 
-        # ── ffmpeg status ─────────────────────────────────────────────────────
+        # ── Stav ffmpeg / GPU ───────────────────────────────────────────
+        status_card = QFrame()
+        status_card.setObjectName("sidecard")
+        stl = QHBoxLayout(status_card)
+        stl.setContentsMargins(14, 10, 12, 10)
+        stl.setSpacing(12)
+        self.status_dot = QLabel()
+        self.status_dot.setFixedSize(9, 9)
         self.ffmpeg_lbl = QLabel("ffmpeg: hledám...")
-        self.ffmpeg_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.ffmpeg_lbl.setTextFormat(Qt.TextFormat.RichText)
         self.ffmpeg_lbl.setWordWrap(True)
-        lay.addWidget(self.ffmpeg_lbl)
+        stl.addWidget(self.status_dot, 0, Qt.AlignmentFlag.AlignVCenter)
+        stl.addWidget(self.ffmpeg_lbl, 1)
+        lay.addWidget(status_card)
 
+        self._ff_ok, self._ff_info = None, ""
         self._select(0)
-        self._apply_label_styles()
+        self._apply_styles()
         self._update_theme_btns()
 
+    # ── vzhled ───────────────────────────────────────────────────────────
     def _draw_logo_icon(self):
-        S = 36
-        pm = QPixmap(S, S)
+        S = 40
+        dpr = 2
+        pm = QPixmap(S * dpr, S * dpr)
+        pm.setDevicePixelRatio(dpr)
         pm.fill(Qt.GlobalColor.transparent)
         p = QPainter(pm)
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
-        p.setBrush(QBrush(QColor(C["accent"])))
+        g = QLinearGradient(0, 0, S, S)
+        g.setColorAt(0, QColor(C["accent_h"]))
+        g.setColorAt(1, QColor(C["accent"]))
         p.setPen(Qt.PenStyle.NoPen)
-        p.drawRoundedRect(0, 0, S, S, 8, 8)
-        p.setBrush(QBrush(QColor("white")))
-        p.drawRoundedRect(5, 5, 26, 11, 2, 2)
-        p.setBrush(QBrush(QColor(C["sidebar_bg"])))
-        for i in range(5):
-            p.drawRect(5 + i*5, 5, 3, 11)
-        p.setBrush(QBrush(QColor(C["accent_dim"])))
-        p.drawRoundedRect(5, 18, 26, 13, 2, 2)
-        p.setBrush(QBrush(QColor(C["accent_h"])))
-        tri = QPolygon([QPoint(19, 20), QPoint(19, 28), QPoint(27, 24)])
-        p.drawPolygon(tri)
+        p.setBrush(QBrush(g))
+        p.drawRoundedRect(QRectF(0, 0, S, S), 12, 12)
+        paint_nav_icon(p, 0, 9, 9, 22, "#ffffff", 2.0)
         p.end()
         self.icon_lbl.setPixmap(pm)
 
-    def _apply_sidebar_bg(self):
+    def _apply_styles(self):
         self.setStyleSheet(
-            f"QWidget {{ background-color: {C['sidebar_bg']}; "
-            f"border-right: 1px solid {C['border']}; }}"
-        )
-
-    def _apply_label_styles(self):
-        self.logo_w.setStyleSheet(
-            f"background: qlineargradient(x1:0,y1:0,x2:0,y2:1,"
-            f"stop:0 {C['card2']},stop:1 {C['sidebar_bg']});"
-            f"border-bottom: none;"
+            f"#sidebar{{background-color:{C['sidebar_bg']};"
+            f"border-right:1px solid {C['border']};}}"
+            f"#sidebar QWidget{{background:transparent;}}"
+            f"#sidebar QFrame#sidecard{{background-color:{C['card']};"
+            f"border:1px solid {C['border']};border-radius:12px;}}"
+            f"#sidebar QFrame#segwrap{{background-color:{C['field']};"
+            f"border:1px solid {C['border']};border-radius:10px;}}"
         )
         self.logo_title.setStyleSheet(
-            f"font-size:15px;font-weight:800;color:{C['text']};"
-            f"letter-spacing:0.5px;background:transparent;border:none;"
-        )
+            f"font-size:16px;font-weight:700;color:{C['text']};background:transparent;border:none;")
         self.logo_sub.setStyleSheet(
-            f"font-size:10px;color:{C['muted']};background:transparent;border:none;"
-        )
-        self.logo_sep.setStyleSheet(f"background-color:{C['border']};max-height:1px;")
+            f"font-size:12px;color:{C['muted']};background:transparent;border:none;")
         self.sec_lbl.setStyleSheet(
-            f"font-size:9px;font-weight:700;color:{C['muted']};"
-            f"letter-spacing:1.5px;padding:12px 18px 4px 18px;background:transparent;"
-        )
-        self.bottom_sep.setStyleSheet(f"background-color:{C['border']};max-height:1px;")
+            f"font-size:11px;font-weight:700;color:{C['muted']};"
+            f"padding:4px 10px 8px 10px;background:transparent;")
         self.theme_title_lbl.setStyleSheet(
-            f"font-size:9px;font-weight:700;color:{C['muted']};"
-            f"letter-spacing:1px;background:transparent;border:none;"
-        )
-        self.ffmpeg_lbl.setStyleSheet(
-            f"font-size:10px;color:{C['muted']};padding:6px 12px 10px 12px;background:transparent;"
-        )
+            f"font-size:11px;font-weight:700;color:{C['muted']};background:transparent;border:none;")
+        self._draw_logo_icon()
+        self._render_status()
+
+    def _render_status(self):
+        if self._ff_ok is None:
+            return
+        if self._ff_ok:
+            title, color = "ffmpeg OK", C["success"]
+        else:
+            title, color = "ffmpeg chybí!", C["error"]
+        info = (f"<br><span style='color:{C['muted']};font-size:12px;'>{self._ff_info}</span>"
+                if self._ff_info else "")
+        self.ffmpeg_lbl.setText(
+            f"<span style='color:{C['text']};font-weight:600;font-size:13px;'>{title}</span>{info}")
+        self.ffmpeg_lbl.setStyleSheet("background:transparent;border:none;")
+        self.status_dot.setStyleSheet(
+            f"background:{color};border-radius:4px;border:none;")
 
     def _select(self, idx):
         for i, b in enumerate(self.buttons):
@@ -828,23 +967,11 @@ class Sidebar(QWidget):
             btn.set_active(key == self._active_theme)
 
     def set_ffmpeg(self, ok, gpu_info=""):
-        if ok:
-            txt = "ffmpeg OK"
-            if gpu_info:
-                txt += f"\n{gpu_info}"
-            color = C["success"]
-        else:
-            txt = "ffmpeg chybí!"
-            color = C["error"]
-        self.ffmpeg_lbl.setText(txt)
-        self.ffmpeg_lbl.setStyleSheet(
-            f"font-size:10px;color:{color};padding:6px 12px 10px 12px;background:transparent;"
-        )
+        self._ff_ok, self._ff_info = ok, gpu_info
+        self._render_status()
 
     def apply_theme(self):
-        self._apply_sidebar_bg()
-        self._apply_label_styles()
-        self._draw_logo_icon()
+        self._apply_styles()
         for btn in self.buttons:
             btn.apply_theme()
         self._update_theme_btns()
@@ -864,6 +991,22 @@ class DropList(QListWidget):
         self.setAcceptDrops(True)
         self.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
         self.setDragDropMode(QAbstractItemView.DragDropMode.NoDragDrop)
+        self.placeholder = "Přetáhni soubory sem nebo klikni na Přidat…"
+
+    def paintEvent(self, e):
+        super().paintEvent(e)
+        if self.count() == 0 and self.placeholder:
+            p = QPainter(self.viewport())
+            p.setRenderHint(QPainter.RenderHint.Antialiasing)
+            r = QRectF(self.viewport().rect()).adjusted(10, 10, -10, -10)
+            pen = QPen(QColor(C["border2"]), 1.5, Qt.PenStyle.DashLine)
+            p.setPen(pen)
+            p.setBrush(QColor(C["accent_dim"]))
+            p.drawRoundedRect(r, 12, 12)
+            p.setPen(QColor(C["muted"]))
+            f = QFont(self.font()); f.setPixelSize(14); p.setFont(f)
+            p.drawText(r, int(Qt.AlignmentFlag.AlignCenter), self.placeholder)
+            p.end()
 
     def dragEnterEvent(self, e):
         if e.mimeData().hasUrls(): e.acceptProposedAction()
@@ -931,27 +1074,59 @@ def make_outdir_row(parent):
 
 
 
-def page_header(title, subtitle=""):
-    """Moderní hlavička stránky s gradientem."""
+_EMOJI_PREFIX = re.compile(
+    "^[\\s⌀-⏿☀-➿⬀-⯿️‍\U0001f000-\U0001faff]+")
+
+
+def strip_emoji(text):
+    """Odstraní úvodní emoji (ponechá ▶, ↩ a podobné funkční znaky)."""
+    return _EMOJI_PREFIX.sub("", text)
+
+
+def crf_with_slider(spin):
+    """Posuvník synchronizovaný s číselným polem CRF (hodnota zůstává v QSpinBoxu)."""
     w = QWidget()
-    w.setFixedHeight(60)
-    w.setStyleSheet(
-        f"background: qlineargradient(x1:0,y1:0,x2:1,y2:0,"
-        f"stop:0 {C['card2']},stop:0.6 {C['card']},stop:1 {C['bg']});"
-        f"border-bottom: 1px solid {C['border']};"
-    )
     lay = QHBoxLayout(w)
-    lay.setContentsMargins(22, 0, 22, 0)
-    t = QLabel(title)
+    lay.setContentsMargins(0, 0, 0, 0)
+    lay.setSpacing(12)
+    sl = QSlider(Qt.Orientation.Horizontal)
+    sl.setRange(spin.minimum(), spin.maximum())
+    sl.setValue(spin.value())
+    spin.setFixedWidth(84)
+    lay.addWidget(sl, 1)
+    lay.addWidget(spin)
+    sl.valueChanged.connect(spin.setValue)
+    spin.valueChanged.connect(lambda v: sl.setValue(v) if sl.value() != v else None)
+    return w
+
+
+def polish_ui(root):
+    """Sjednocení vzhledu: ikony v tlačítkách/kartách nahrazuje čistý text,
+    názvy karet jsou VELKÝMI písmeny. Funkce ani signály se nemění."""
+    for b in root.findChildren(QPushButton):
+        t = b.text()
+        if t and not t.startswith("⬤"):          # ⬤ = barevný puntík
+            new = strip_emoji(t)
+            if new and new != t:
+                b.setText(new)
+    for g in root.findChildren(QGroupBox):
+        g.setTitle(strip_emoji(g.title()).upper())
+
+
+def page_header(title, subtitle=""):
+    """Hlavička stránky: velký nadpis + podtitulek, bez pozadí."""
+    w = QWidget()
+    w.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Fixed)
+    lay = QVBoxLayout(w)
+    lay.setContentsMargins(28, 22, 28, 10)
+    lay.setSpacing(2)
+    t = QLabel(strip_emoji(title))
     t.setObjectName("title")
-    t.setStyleSheet(f"font-size:17px;font-weight:700;color:{C['text']};background:transparent;")
     lay.addWidget(t)
     if subtitle:
-        s = QLabel(subtitle)
+        s = QLabel(subtitle.strip(" •"))
         s.setObjectName("subtitle")
-        s.setStyleSheet(f"font-size:11px;color:{C['muted']};background:transparent;padding-left:10px;")
         lay.addWidget(s)
-    lay.addStretch()
     return w
 
 
@@ -1376,21 +1551,12 @@ class VideoPage(QWidget):
 
         content = QWidget()
         cl = QVBoxLayout(content)
-        cl.setContentsMargins(8, 8, 8, 8)
+        cl.setContentsMargins(20, 2, 20, 16)
         cl.setSpacing(0)
 
         # Splitter – levý panel (soubory) + pravý panel (nastavení)
         splitter = QSplitter(Qt.Orientation.Horizontal)
         splitter.setHandleWidth(6)
-        splitter.setStyleSheet(f"""
-            QSplitter::handle {{
-                background: {C['border']};
-                border-radius: 3px;
-            }}
-            QSplitter::handle:hover {{
-                background: {C['accent']};
-            }}
-        """)
 
         left_w = QWidget()
         left = QVBoxLayout(left_w)
@@ -1402,6 +1568,7 @@ class VideoPage(QWidget):
         self.file_list.setMinimumHeight(200)
         self.file_list.files_dropped.connect(self._add_files)
         self.file_list.setToolTip("Přetáhni video soubory sem")
+        self.file_list.placeholder = "Přetáhni video soubory sem nebo klikni na Přidat…"
 
         hint = QLabel("🎬  Přetáhni video soubory nebo klikni na Přidat…")
         hint.setObjectName("muted")
@@ -1661,7 +1828,7 @@ class VideoPage(QWidget):
         row("Poměr stran:", self.combo_aspect, 4)
         row("FPS:", self.combo_fps, 5)
         row("Bitrate (kbps):", self.spin_br, 6)
-        row("CRF / Quality:", self.spin_crf, 7)
+        row("CRF / Quality:", crf_with_slider(self.spin_crf), 7)
         row("Preset:", self.combo_preset, 8)
         row("VAAPI zařízení:", self.vaapi_edit, 9)
         self.chk_hdr_sdr = QCheckBox("HDR \u2192 SDR tonemapping")
@@ -2054,8 +2221,11 @@ class AudioWorker(QThread):
             out_dir = self.out_dir or str(Path(src).parent)
             os.makedirs(out_dir, exist_ok=True)
             dst = os.path.join(out_dir, Path(src).stem + ext)
-            cmd = [self.ffmpeg, "-y", "-i", src, "-map_metadata","0","-ar",self.sr,"-ac",str(self.ch)]
             f = self.fmt
+            sr = self.sr
+            if f == "OPUS" and str(sr) not in ("48000", "24000", "16000", "12000", "8000"):
+                sr = "48000"   # libopus nepodporuje např. 44100 Hz
+            cmd = [self.ffmpeg, "-y", "-i", src, "-vn", "-map_metadata","0","-ar",str(sr),"-ac",str(self.ch)]
             if f=="WAV":
                 cmd+=["-map","0:a","-c:a","pcm_s16le"]
             elif f=="FLAC":
@@ -2460,10 +2630,6 @@ class SubtitleBurnPage(QWidget):
 
         splitter = QSplitter(Qt.Orientation.Horizontal)
         splitter.setHandleWidth(6)
-        splitter.setStyleSheet(f"""
-            QSplitter::handle {{ background: {C['border']}; border-radius: 3px; }}
-            QSplitter::handle:hover {{ background: {C['accent']}; }}
-        """)
 
         left_sw = QWidget()
         cl_left = QVBoxLayout(left_sw)
@@ -2766,7 +2932,7 @@ class SubtitleBurnPage(QWidget):
         vrow("Poměr stran:",   self.sub_combo_aspect, 3)
         vrow("FPS:",           self.sub_combo_fps,    4)
         vrow("Bitrate (kbps):",self.sub_spin_br,      5)
-        vrow("CRF / Quality:", self.spin_crf,         6)
+        vrow("CRF / Quality:", crf_with_slider(self.spin_crf), 6)
         vrow("Preset:",        self.combo_preset,     7)
 
         # Tlačítko – načíst vše z Video sekce
@@ -3786,7 +3952,6 @@ class AudioPage(QWidget):
         rw_a_scroll.setStyleSheet("QScrollArea { border: none; background: transparent; }")
         spl_a=QSplitter(Qt.Orientation.Horizontal)
         spl_a.setHandleWidth(6)
-        spl_a.setStyleSheet(f"QSplitter::handle{{background:{C['border']};border-radius:3px;}} QSplitter::handle:hover{{background:{C['accent']};}}")
         spl_a.addWidget(lw_a); spl_a.addWidget(rw_a_scroll)
         spl_a.setStretchFactor(0,3); spl_a.setStretchFactor(1,2)
         spl_a.setSizes([700,380])
@@ -4558,10 +4723,6 @@ class SubtitleTranslatePage(QWidget):
 
         splitter = QSplitter(Qt.Orientation.Horizontal)
         splitter.setHandleWidth(6)
-        splitter.setStyleSheet(
-            f"QSplitter::handle{{background:{C['border']};border-radius:3px;}}"
-            f"QSplitter::handle:hover{{background:{C['accent']};}}"
-        )
 
         # ── Levý panel – soubory ─────────────────────────────────────────────
         left_w = QWidget()
@@ -4801,7 +4962,7 @@ class SubtitleTranslatePage(QWidget):
 class MainWindow(QMainWindow):
     def __init__(self):
         super().__init__()
-        self.setWindowTitle("MediaForge v1.0 – Media Toolkit")
+        self.setWindowTitle(f"MediaForge v{APP_VERSION} – Media Toolkit")
         self.setMinimumSize(1100, 680)
         # Spusť maximalizované na 1080p
         screen = QApplication.primaryScreen().availableGeometry()
@@ -4832,6 +4993,7 @@ class MainWindow(QMainWindow):
         self.pages = [VideoPage(), SubtitleBurnPage(), AudioPage(), Mp3BatchPage(), MkvPage(), SubtitleTranslatePage()]
         for p in self.pages:
             self.stack.addWidget(p)
+        polish_ui(self.stack)
         main_lay.addWidget(self.stack, 1)
 
     def _switch_page(self, idx):

@@ -6,13 +6,13 @@
 #  (stejný přístup jako na Arch – vyhýbá se problémům s PyInstallerem na Linuxu).
 #
 #  Použití:  ./build_deb.sh
-#  Výstup:   mediaforge_1.3_all.deb
+#  Výstup:   mediaforge_2.0_all.deb
 # ════════════════════════════════════════════════════════════════════════
 set -e
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT="$(cd "$HERE/.." && pwd)"
-VERSION="1.3"
+VERSION="2.0"
 PKG="mediaforge"
 BUILD="$HERE/pkgroot_deb"
 

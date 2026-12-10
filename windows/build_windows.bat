@@ -45,5 +45,5 @@ echo Hotovo! ffmpeg.exe + ffprobe.exe jsou zabalene uvnitr jedineho .exe,
 echo pri prvnim spusteni se tedy nic nestahuje (start appky bude o par
 echo vterin pomalejsi - rozbaluje se pri kazdem spusteni do docasne slozky).
 echo   Prenosna verze (jeden soubor):  windows\dist\MediaForge.exe
-echo   Instalator:                     windows\MediaForge-Setup-1.3.exe
+echo   Instalator:                     windows\MediaForge-Setup-2.0.exe
 pause

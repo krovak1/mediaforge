@@ -1,4 +1,4 @@
-# MediaForge 1.3
+# MediaForge 2.0
 
 Mediální nástroj v PyQt6 pro Linux a Windows: video converter s GPU akcelerací
 (VAAPI / NVENC / AMF), audio converter s doplněním ID3 tagů, vypalování titulků,
@@ -8,10 +8,10 @@ extrakce titulků z MKV a překlad titulků.
 
 | Systém | Soubor | Příkaz |
 |---|---|---|
-| Windows (instalátor) | `MediaForge-Setup-1.3.exe` | spustit |
+| Windows (instalátor) | `MediaForge-Setup-2.0.exe` | spustit |
 | Windows (portable) | `MediaForge.exe` | spustit, nic se neinstaluje |
-| Fedora / openSUSE | `mediaforge-1.3-1.noarch.rpm` | `sudo dnf install ./mediaforge-1.3-1.noarch.rpm` |
-| Debian / Ubuntu | `mediaforge_1.3_all.deb` | `sudo apt install ./mediaforge_1.3_all.deb` |
+| Fedora / openSUSE | `mediaforge-2.0-1.noarch.rpm` | `sudo dnf install ./mediaforge-2.0-1.noarch.rpm` |
+| Debian / Ubuntu | `mediaforge_2.0_all.deb` | `sudo apt install ./mediaforge_2.0_all.deb` |
 
 Windows verze má ffmpeg a ffprobe zabalené uvnitř, nic se nestahuje.
 Na Linuxu se používá systémový `ffmpeg` (na Fedoře plná verze vyžaduje
@@ -37,7 +37,7 @@ release/                 hotové balíčky (jen v ZIPu, v gitu ignorováno)
 
 ## Build
 
-**Nejjednodušeji přes GitHub Actions:** pushni tag `v1.3`, workflow `Build MediaForge`
+**Nejjednodušeji přes GitHub Actions:** pushni tag `v2.0`, workflow `Build MediaForge`
 postaví `.exe`, instalátor, `.deb` i `.rpm` a přiloží je k novému GitHub Release.
 Windows počítač nepotřebuješ.
 
@@ -49,7 +49,7 @@ build_windows.bat
 ```
 
 Skript stáhne ffmpeg, postaví `windows\dist\MediaForge.exe` (onefile) a pokud je
-v PATH `makensis`, i `windows\MediaForge-Setup-1.3.exe`.
+v PATH `makensis`, i `windows\MediaForge-Setup-2.0.exe`.
 
 **Lokálně na Linuxu:**
 

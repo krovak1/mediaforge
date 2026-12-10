@@ -5,11 +5,11 @@
 ;    1) Nejdřív sestav appku:  pyinstaller mediaforge.spec
 ;       (musí existovat  dist\MediaForge.exe  – jeden soubor, onefile)
 ;    2) makensis installer.nsi
-;    3) Vznikne  MediaForge-Setup-1.3.exe
+;    3) Vznikne  MediaForge-Setup-2.0.exe
 ; ══════════════════════════════════════════════════════════════════════════
 
 !define APP_NAME    "MediaForge"
-!define APP_VERSION "1.3"
+!define APP_VERSION "2.0"
 !define APP_AUTHOR  "Marek Chromý"
 !define APP_EXE     "MediaForge.exe"
 !define DIST_EXE    "dist\MediaForge.exe"

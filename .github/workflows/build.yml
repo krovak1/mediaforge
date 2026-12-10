@@ -1,6 +1,6 @@
 name: Build MediaForge
 
-# Spustí se pushnutím tagu (např. v1.3) nebo ručně z záložky Actions.
+# Spustí se pushnutím tagu (např. v2.0) nebo ručně z záložky Actions.
 # Z tagu vznikne i GitHub Release s hotovými soubory ke stažení.
 on:
   push:

@@ -11,14 +11,14 @@ VIS="${2:-private}"
 
 git init -b main
 git add .
-git commit -m "MediaForge 1.3"
+git commit -m "MediaForge 2.0"
 
 gh repo create "$REPO" "--$VIS" --source=. --remote=origin --push
 
 # Tag spustí GitHub Actions: postaví exe + instalátor + deb + rpm a vytvoří Release
-git tag v1.3
-git push origin v1.3
+git tag v2.0
+git push origin v2.0
 
 echo
 echo "Hotovo. Průběh buildu:  gh run watch"
-echo "Release po dokončení:   gh release view v1.3 --web"
+echo "Release po dokončení:   gh release view v2.0 --web"

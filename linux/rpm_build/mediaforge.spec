@@ -1,5 +1,5 @@
 Name:           mediaforge
-Version:        1.3
+Version:        2.0
 Release:        1%{?dist}
 Summary:        Kompletní mediální nástroj (video/audio konverze, titulky, ID3)
 
@@ -57,7 +57,7 @@ update-desktop-database -q %{_datadir}/applications &>/dev/null || :
 gtk-update-icon-cache -q %{_datadir}/icons/hicolor &>/dev/null || :
 
 %changelog
-* Fri Sep 18 2026 Marek Chromý <marek@example.com> - 1.3-1
-- Verze 1.3
-* Fri Sep 18 2026 Marek Chromý <marek@example.com> - 1.0-1
+* Fri Dec 10 2026 Marek Chromý <marek@example.com> - 2.0-1
+- Verze 2.0 – nový design, vždy světlé souborové dialogy
+* Fri Dec 10 2026 Marek Chromý <marek@example.com> - 1.0-1
 - Initial package
