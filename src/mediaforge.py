@@ -1038,9 +1038,11 @@ class DropList(QListWidget):
     def __init__(self, exts=None):
         super().__init__()
         self.exts = exts or set()
-        self.setAcceptDrops(True)
         self.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
+        # POZOR: setDragDropMode(NoDragDrop) vypíná přijímání dropů, proto až PO něm
         self.setDragDropMode(QAbstractItemView.DragDropMode.NoDragDrop)
+        self.setAcceptDrops(True)
+        self.viewport().setAcceptDrops(True)
         self.placeholder = "Přetáhni soubory sem nebo klikni na Přidat…"
 
     def paintEvent(self, e):
@@ -1065,18 +1067,25 @@ class DropList(QListWidget):
         if e.mimeData().hasUrls(): e.acceptProposedAction()
 
     def dropEvent(self, e):
-        paths = []
-        for url in e.mimeData().urls():
-            p = url.toLocalFile()
-            if os.path.isfile(p):
-                if not self.exts or Path(p).suffix.lower() in self.exts:
-                    paths.append(p)
-            elif os.path.isdir(p):
-                for f in Path(p).rglob("*"):
-                    if f.is_file() and (not self.exts or f.suffix.lower() in self.exts):
-                        paths.append(str(f))
-        if paths:
-            self.files_dropped.emit(paths)
+        self.ingest(expand_paths([u.toLocalFile() for u in e.mimeData().urls()]))
+        e.acceptProposedAction()
+
+    def ingest(self, paths):
+        """Vyfiltruje podle přípon a vyšle files_dropped."""
+        ok = [p for p in paths if not self.exts or Path(p).suffix.lower() in self.exts]
+        if ok:
+            self.files_dropped.emit(ok)
+
+
+def expand_paths(raw):
+    """Soubory zůstanou, složky se rozbalí rekurzivně na soubory."""
+    out = []
+    for p in raw:
+        if os.path.isfile(p):
+            out.append(p)
+        elif os.path.isdir(p):
+            out.extend(str(f) for f in sorted(Path(p).rglob("*")) if f.is_file())
+    return out
 
 
 def make_outdir_row(parent):
@@ -3492,6 +3501,32 @@ class SubtitleBurnPage(QWidget):
                 f"{len(group_embedded)} embedded, "
                 f"{len(group_nosub)} bez titulků")
 
+    def handle_drop(self, paths):
+        """Přetažení do okna: video + titulky se spárují podle názvu (stejný stem,
+        v přetažené sadě nebo vedle videa)."""
+        sub_exts = {".srt", ".ass", ".ssa", ".vtt", ".sub"}
+        vid_exts = {".mp4", ".mkv", ".avi", ".mov", ".wmv", ".m4v", ".ts", ".flv"}
+        subs = {}
+        for p in paths:
+            if Path(p).suffix.lower() in sub_exts:
+                subs.setdefault(Path(p).stem.lower(), p)
+        added = 0
+        for p in paths:
+            if Path(p).suffix.lower() not in vid_exts:
+                continue
+            sub = subs.get(Path(p).stem.lower())
+            if not sub:
+                for ext in sub_exts:
+                    cand = Path(p).with_suffix(ext)
+                    if cand.exists():
+                        sub = str(cand); break
+            if sub:
+                self._append_pair(p, sub); added += 1
+            else:
+                self.log_box.append(f"Bez titulků přeskočeno: {Path(p).name}")
+        if not added:
+            self.log_box.append("Přetáhni video spolu s titulky (stejný název) nebo video s titulky vedle.")
+
     def _append_pair(self, video, sub):
         suffix = self.suffix_edit.text() or "_sub"
         out_dir = self._get_outdir() or str(Path(video).parent)
@@ -4922,6 +4957,14 @@ class SubtitleTranslatePage(QWidget):
                 self.file_list.item(self.file_list.count()-1).setToolTip(p)
         self.count_lbl.setText(f"{len(self.files)} souborů")
 
+    def handle_drop(self, paths):
+        for p in paths:
+            if p.lower().endswith(".srt") and p not in self.files:
+                self.files.append(p)
+                self.file_list.addItem(Path(p).name)
+                self.file_list.item(self.file_list.count()-1).setToolTip(p)
+        self.count_lbl.setText(f"{len(self.files)} souborů")
+
     def _add_from_dir(self):
         d = _pick_dir(self, "Složka se SRT soubory")
         if not d: return
@@ -5010,8 +5053,32 @@ class SubtitleTranslatePage(QWidget):
 
 
 class MainWindow(QMainWindow):
+    # ── Drag & drop kamkoli do okna: soubory jdou do aktuální stránky ──────────
+    def _drop_target_ok(self):
+        pg = self.stack.currentWidget()
+        return bool(pg.findChildren(DropList)) or hasattr(pg, "handle_drop")
+
+    def dragEnterEvent(self, e):
+        if e.mimeData().hasUrls() and self._drop_target_ok():
+            e.acceptProposedAction()
+
+    def dragMoveEvent(self, e):
+        if e.mimeData().hasUrls() and self._drop_target_ok():
+            e.acceptProposedAction()
+
+    def dropEvent(self, e):
+        paths = expand_paths([u.toLocalFile() for u in e.mimeData().urls()])
+        pg = self.stack.currentWidget()
+        lists = pg.findChildren(DropList)
+        if lists:
+            lists[0].ingest(paths)
+        elif hasattr(pg, "handle_drop"):
+            pg.handle_drop(paths)
+        e.acceptProposedAction()
+
     def __init__(self):
         super().__init__()
+        self.setAcceptDrops(True)
         self.setWindowTitle(f"MediaForge v{APP_VERSION} – Media Toolkit")
         self.setMinimumSize(1100, 680)
         # Spusť maximalizované na 1080p
