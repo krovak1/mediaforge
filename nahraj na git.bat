@@ -10,14 +10,17 @@ for /f "tokens=2 delims=^"" %%a in ('findstr /b "APP_VERSION" src\mediaforge.py'
 for /f %%u in ('gh api user --jq .login') do set GHU=%%u
 
 if not exist .git git init -b main
-git add .
-git commit -m "MediaForge %VER%"
-
 gh repo view %GHU%/%REPO% >nul 2>&1
 if %errorlevel%==0 (
     git remote get-url origin >nul 2>&1 || git remote add origin https://github.com/%GHU%/%REPO%.git
+    git fetch origin
+    git reset origin/main -q
+    git add .
+    git commit -m "MediaForge %VER%"
     git push -u origin main
 ) else (
+    git add .
+    git commit -m "MediaForge %VER%"
     gh repo create %REPO% --%VIS% --source=. --remote=origin --push
 )
 git tag -f v%VER%
