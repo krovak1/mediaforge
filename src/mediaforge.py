@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# MediaForge v2.5.1
+# MediaForge v2.5.2
 # Autor: Marek Chromý
 # Licence: MIT
 
@@ -327,6 +327,26 @@ def save_theme(name):
             try: d = json.loads(p.read_text(encoding="utf-8"))
             except Exception: d = {}
         d["theme"] = name
+        p.write_text(json.dumps(d, ensure_ascii=False, indent=2), encoding="utf-8")
+    except Exception:
+        pass
+
+
+def load_outdir(key):
+    """Naposledy zvolená výstupní složka dané sekce (jen pokud ještě existuje)."""
+    try:
+        d = json.loads(_settings_path().read_text(encoding="utf-8")).get("outdirs", {}).get(key, "")
+        return d if d and os.path.isdir(d) else ""
+    except Exception:
+        return ""
+
+def save_outdir(key, path):
+    try:
+        p = _settings_path(); d = {}
+        if p.exists():
+            try: d = json.loads(p.read_text(encoding="utf-8"))
+            except Exception: d = {}
+        d.setdefault("outdirs", {})[key] = path or ""
         p.write_text(json.dumps(d, ensure_ascii=False, indent=2), encoding="utf-8")
     except Exception:
         pass
@@ -833,7 +853,7 @@ def _make_fallback_icon():
 #  SIDEBAR  –  Fluent/Plasma styl s přepínačem témat
 # ══════════════════════════════════════════════════════════════════════════════
 
-APP_VERSION = "2.5.1"
+APP_VERSION = "2.5.2"
 APP_AUTHOR  = "Marek Chromý"
 
 MODULES = [
@@ -1380,6 +1400,9 @@ class FileCardDelegate(QStyledItemDelegate):
         meta = media_meta_line(info, self.kind) if info else ("Načítám informace…" if self.kind in ("video", "audio", "mkv") else "")
         if not meta and path:
             meta = str(Path(path).parent)
+        badge = index.data(Qt.ItemDataRole.UserRole + 20)
+        if badge and self.kind == "video":
+            meta = (meta + "  ·  " if meta else "") + "audio:" + badge.replace(" 🔊", "").strip()
         f2 = QFont(lst.font()); f2.setPixelSize(12); p.setFont(f2)
         p.setPen(QColor(C["muted"]))
         fm2 = QFontMetricsF(f2)
@@ -1521,7 +1544,7 @@ def expand_paths(raw):
     return out
 
 
-def make_outdir_row(parent):
+def make_outdir_row(parent, key=None):
     """Vrátí (widget, getter) pro výběr výstupní složky."""
     w = QWidget()
     lay = QHBoxLayout(w)
@@ -1541,14 +1564,16 @@ def make_outdir_row(parent):
     state = {"dir": ""}
 
     def pick():
-        d = _pick_dir(parent, "Výstupní složka")
+        d = _pick_dir(parent, "Výstupní složka", state["dir"] or (load_outdir(key) if key else ""))
         if d:
             state["dir"] = d
             lbl.setText(f"Výstup: {d}")
+            if key: save_outdir(key, d)
 
     def reset():
         state["dir"] = ""
         lbl.setText("Výstup: stejná složka jako zdroj")
+        if key: save_outdir(key, "")
 
     def set_dir(d):
         """Nastav výstupní složku programově (pro načtení profilu)."""
@@ -1560,6 +1585,11 @@ def make_outdir_row(parent):
 
     btn.clicked.connect(pick)
     reset_btn.clicked.connect(reset)
+    if key:                                   # obnov naposledy použitou složku
+        d0 = load_outdir(key)
+        if d0:
+            state["dir"] = d0
+            lbl.setText(f"Výstup: {d0}")
     # Vrátí (widget, getter, setter)
     return w, lambda: state["dir"], set_dir
 
@@ -1686,6 +1716,155 @@ VIDEO_PROFILES = {
         "preset": "medium", "resolution": "720p (1280×720)",
     },
 }
+
+
+# ── Audio stopy po souborech (preferuje češtinu) ──────────────────────────────
+_CZ_LANGS = {"cs","cze","ces","cz","czech","česky","cesky"}
+
+def probe_audio_streams(path):
+    """Vrátí seznam audio stop souboru: [{index,codec,lang,title,ch,sr,br,default}]."""
+    if not FFPROBE: return []
+    try:
+        r = subprocess.run([FFPROBE,"-v","quiet","-print_format","json","-show_streams",
+                            "-select_streams","a",path],
+                           capture_output=True, text=True, timeout=20)
+        data = json.loads(r.stdout or "{}")
+    except Exception:
+        return []
+    out = []
+    for st in data.get("streams", []):
+        if st.get("codec_type") != "audio": continue
+        tg = {k.lower(): v for k, v in (st.get("tags") or {}).items()}
+        out.append({"index": st.get("index"), "codec": st.get("codec_name","?"),
+                    "lang": (tg.get("language") or "und").lower(),
+                    "title": tg.get("title",""), "ch": st.get("channels","?"),
+                    "sr": st.get("sample_rate","?"), "br": st.get("bit_rate",""),
+                    "default": bool((st.get("disposition") or {}).get("default"))})
+    return out
+
+def is_czech_stream(st):
+    if st["lang"] in _CZ_LANGS: return True
+    t = (st.get("title") or "").lower()
+    return bool(re.search(r"\b(czech|česk|cesk|cz|cs)\b|dabing cz|český dabing", t))
+
+def auto_audio_pick(streams):
+    """Indexy stop k zachování: jen české (pokud existují), jinak všechny."""
+    cz = [st["index"] for st in streams if is_czech_stream(st)]
+    return cz if cz else [st["index"] for st in streams]
+
+class AudioProbeThread(QThread):
+    probed = pyqtSignal(str, list)
+    def __init__(self, paths):
+        super().__init__(); self.paths = list(paths)
+    def run(self):
+        for p in self.paths:
+            self.probed.emit(p, probe_audio_streams(p))
+
+
+class AudioSelMixin:
+    """Výběr audio stop po souborech (preferuje češtinu). Stránka dodá:
+    self._as_list (QListWidget), _as_chk (QCheckBox), _as_lbl (QLabel),
+    _as_paths() → seznam videí, _as_current() → vybrané video nebo None."""
+    def _as_init(self):
+        self._a_streams = {}; self._a_sel = {}; self._a_manual = set(); self._a_threads = []
+        self._as_list.itemChanged.connect(self._as_item_changed)
+        self._as_chk.toggled.connect(self._as_cz_toggled)
+
+    def _as_default(self, streams):
+        if not streams: return []
+        return auto_audio_pick(streams) if self._as_chk.isChecked() else [st["index"] for st in streams]
+
+    def _as_probe(self, paths):
+        paths = [p for p in paths if p not in self._a_streams]
+        if not paths: return
+        t = AudioProbeThread(paths); t.probed.connect(self._as_probed)
+        t.finished.connect(lambda t=t: self._a_threads.remove(t) if t in self._a_threads else None)
+        self._a_threads.append(t); t.start()
+
+    def _as_probed(self, path, streams):
+        if path not in self._as_paths(): return
+        self._a_streams[path] = streams
+        if path not in self._a_manual: self._a_sel[path] = self._as_default(streams)
+        if self._as_current() == path: self._as_show(path)
+        self._as_badge(path)
+
+    def _as_badge(self, path):
+        st = self._a_streams.get(path) or []
+        sel = set(self._a_sel.get(path, []))
+        txt = ",".join(x["lang"] for x in st if x["index"] in sel)
+        for r, (v, _s) in enumerate(self.video_files):
+            if v == path and self.pair_table.item(r, 0):
+                base = Path(v).name
+                self.pair_table.item(r, 0).setText(f"{base}  🔊 {txt}" if txt else base)
+
+    def _as_selected(self):
+        path = self._as_current()
+        if not path:
+            self._as_list.clear(); self._as_lbl.setText("Klikni na řádek v tabulce – zobrazí se stopy jeho videa."); return
+        if path in self._a_streams: self._as_show(path)
+        else:
+            self._as_lbl.setText(f"{Path(path).name}: načítám stopy…"); self._as_list.clear(); self._as_probe([path])
+
+    def _as_show(self, path):
+        streams = self._a_streams.get(path, []); sel = set(self._a_sel.get(path, []))
+        self._as_list.blockSignals(True); self._as_list.clear()
+        self._as_lbl.setText(f"{Path(path).name}: " + (f"{len(streams)} stop" if streams else "žádné audio stopy"))
+        for st in streams:
+            br = f", {int(st['br'])//1000}kbps" if str(st["br"]).isdigit() else ""
+            lbl = f"{'🇨🇿 ' if is_czech_stream(st) else ''}Stopa {st['index']}: {st['codec'].upper()} [{st['lang']}] {st['ch']}ch/{st['sr']}Hz{br}"
+            if st["title"]: lbl += f"  – {st['title']}"
+            it = QListWidgetItem(lbl)
+            it.setFlags(it.flags() | Qt.ItemFlag.ItemIsUserCheckable)
+            it.setCheckState(Qt.CheckState.Checked if st["index"] in sel else Qt.CheckState.Unchecked)
+            it.setData(Qt.ItemDataRole.UserRole, st["index"]); self._as_list.addItem(it)
+        self._as_list.blockSignals(False)
+
+    def _as_item_changed(self, _it):
+        path = self._as_current()
+        if not path: return
+        self._a_sel[path] = [self._as_list.item(i).data(Qt.ItemDataRole.UserRole) for i in range(self._as_list.count())
+                             if self._as_list.item(i).checkState() == Qt.CheckState.Checked]
+        self._a_manual.add(path); self._as_badge(path)
+
+    def _as_set_current(self, how):
+        path = self._as_current()
+        if not path:
+            QMessageBox.information(self, "Vyber soubor", "Nejdřív klikni na řádek v tabulce."); return
+        streams = self._a_streams.get(path)
+        if streams is None: self._as_probe([path]); return
+        self._a_sel[path] = auto_audio_pick(streams) if how == "cz" else [x["index"] for x in streams]
+        self._a_manual.add(path); self._as_show(path); self._as_badge(path)
+
+    def _as_cz_all(self):
+        self._a_manual.clear()
+        for p, st in self._a_streams.items():
+            self._a_sel[p] = auto_audio_pick(st); self._as_badge(p)
+        self._as_probe(self._as_paths())
+        path = self._as_current()
+        if path in self._a_streams: self._as_show(path)
+
+    def _as_cz_toggled(self, on):
+        for p, st in self._a_streams.items():
+            if p in self._a_manual: continue
+            self._a_sel[p] = self._as_default(st); self._as_badge(p)
+        path = self._as_current()
+        if path in self._a_streams: self._as_show(path)
+
+    def _as_maps_for(self, path):
+        streams = self._a_streams.get(path)
+        if streams is None:
+            streams = probe_audio_streams(path); self._a_streams[path] = streams
+            if path not in self._a_sel: self._a_sel[path] = self._as_default(streams)
+        sel = self._a_sel.get(path)
+        if not streams or not sel or len(sel) == len(streams): return ["-map", "0:a?"]
+        maps = []
+        for idx in sel: maps += ["-map", f"0:{idx}"]
+        for n in range(len(sel)): maps += [f"-disposition:a:{n}", "default" if n == 0 else "0"]
+        return maps
+
+    def _as_maps_by_file(self):
+        return {p: self._as_maps_for(p) for p in self._as_paths()}
+
 
 class VideoWorker(QThread):
     progress    = pyqtSignal(float, float, float)   # pct, fps, eta
@@ -1898,7 +2077,7 @@ class VideoWorker(QThread):
 
         # Audio (všechny cesty)
         audio_mode = s.get("audio_mode", "copy")
-        audio_maps = s.get("audio_maps", ["-map", "0:a?"])  # konkrétní stopy
+        audio_maps = (s.get("audio_maps_by") or {}).get(src) or s.get("audio_maps", ["-map", "0:a?"])
         if audio_mode == "strip":
             cmd += ["-an", "-map", "0:v:0"]
         elif audio_mode == "copy":
@@ -2068,6 +2247,7 @@ class VideoPage(QWidget):
         self.file_list = DropList(VIDEO_EXTS, 'video')
         self.file_list.setMinimumHeight(200)
         self.file_list.files_dropped.connect(self._add_files)
+        self.file_list.currentItemChanged.connect(lambda cur, prev: self._on_file_selected(cur, prev))
         self.file_list.setToolTip("Přetáhni video soubory sem")
         self.file_list.placeholder = "Přetáhni video soubory sem nebo klikni na Přidat…"
 
@@ -2089,7 +2269,7 @@ class VideoPage(QWidget):
         left.addLayout(file_btns)
         left.addWidget(self.file_list)
 
-        self.outdir_widget, self._get_outdir, self._set_outdir = make_outdir_row(self)
+        self.outdir_widget, self._get_outdir, self._set_outdir = make_outdir_row(self, "video")
         left.addWidget(self.outdir_widget)
 
         # Progress
@@ -2367,30 +2547,38 @@ class VideoPage(QWidget):
         sep.setStyleSheet(f"background:{C['border']};max-height:1px;")
         ga_lay.addWidget(sep)
 
-        # Výběr audio stop
-        tracks_lbl = QLabel("Výběr audio stop:")
+        # Výběr audio stop – u každého souboru zvlášť
+        tracks_lbl = QLabel("Audio stopy (u každého souboru zvlášť):")
         tracks_lbl.setObjectName("muted")
         ga_lay.addWidget(tracks_lbl)
 
-        # Tlačítko – načíst stopy z prvního souboru v seznamu
-        btn_load_tracks = QPushButton("🔍 Načíst stopy ze souboru")
-        btn_load_tracks.setToolTip("Načte seznam audio stop z prvního videa v seznamu pomocí ffprobe")
-        btn_load_tracks.clicked.connect(self._load_audio_tracks)
-        ga_lay.addWidget(btn_load_tracks)
+        self.chk_cz = QCheckBox("🇨🇿 Automaticky nechat jen českou stopu (když existuje)")
+        self.chk_cz.setChecked(True)
+        self.chk_cz.setToolTip("U každého souboru se vybere česká audio stopa (jazyk cs/cze nebo \"CZ\" v názvu).\n"
+                               "Pokud soubor česky nemá, zachovají se všechny stopy.\nVýběr lze u každého souboru ručně změnit.")
+        self.chk_cz.toggled.connect(self._on_cz_toggled)
+        ga_lay.addWidget(self.chk_cz)
 
-        # Seznam stop – zaškrtávací
+        self.track_file_lbl = QLabel("Klikni na soubor v seznamu – zobrazí se jeho stopy.")
+        self.track_file_lbl.setObjectName("muted"); self.track_file_lbl.setWordWrap(True)
+        ga_lay.addWidget(self.track_file_lbl)
+
         self.audio_track_list = QListWidget()
         self.audio_track_list.setSelectionMode(QAbstractItemView.SelectionMode.NoSelection)
-        self.audio_track_list.setMaximumHeight(100)
-        self.audio_track_list.setToolTip("Zaškrtni stopy které chceš zachovat.\nPrázdný seznam = zachovaj všechny stopy.")
-        # Výchozí položka
-        default_item = QListWidgetItem("☑ Všechny stopy (výchozí)")
-        default_item.setFlags(default_item.flags() | Qt.ItemFlag.ItemIsUserCheckable)
-        default_item.setCheckState(Qt.CheckState.Checked)
-        default_item.setData(Qt.ItemDataRole.UserRole, "all")
-        self.audio_track_list.addItem(default_item)
-        self.audio_track_list.itemChanged.connect(lambda _: None)  # init slot
+        self.audio_track_list.setMaximumHeight(120)
+        self.audio_track_list.setToolTip("Zaškrtni stopy, které chceš u vybraného souboru zachovat.")
+        self.audio_track_list.itemChanged.connect(self._on_track_item_changed)
         ga_lay.addWidget(self.audio_track_list)
+
+        tb = QHBoxLayout()
+        btn_cz_one = QPushButton("🇨🇿 Jen česky"); btn_cz_one.setToolTip("Vybraný soubor: jen česká stopa")
+        btn_all_one = QPushButton("Všechny stopy"); btn_all_one.setToolTip("Vybraný soubor: zachovat všechny stopy")
+        btn_cz_all = QPushButton("🇨🇿 Česky u všech"); btn_cz_all.setToolTip("Všechny soubory v seznamu: jen česká stopa")
+        btn_cz_one.clicked.connect(lambda: self._set_current_audio("cz"))
+        btn_all_one.clicked.connect(lambda: self._set_current_audio("all"))
+        btn_cz_all.clicked.connect(self._cz_for_all)
+        for b_ in (btn_cz_one, btn_all_one, btn_cz_all): tb.addWidget(b_)
+        ga_lay.addLayout(tb)
 
         right.addWidget(grp_a)
         _update_audio_opts()
@@ -2578,6 +2766,7 @@ class VideoPage(QWidget):
         self.count_lbl.setText(f"{len(self.files)} souborů")
         self.hint_lbl.setVisible(len(self.files) == 0)
         self.file_list.request_info(paths)
+        self._probe_audio_async(paths)
         self._update_estimate()
 
     def _browse(self):
@@ -2587,6 +2776,7 @@ class VideoPage(QWidget):
 
     def _clear(self):
         self.files.clear(); self.file_list.clear()
+        self._ensure_audio_state(); self._a_streams.clear(); self._a_sel.clear(); self._a_manual.clear()
         self.count_lbl.setText("0 souborů")
 
     def _get_fps(self):
@@ -2624,6 +2814,7 @@ class VideoPage(QWidget):
             "audio_sr":   sr_map.get(self.combo_audio_sr.currentText(), ""),
             "audio_ch":   ch_map.get(self.combo_audio_ch.currentText(), ""),
             "audio_maps": self._get_audio_track_maps(),
+            "audio_maps_by": self._get_audio_track_maps_by_file(),
             "keep_audio": audio_mode != "strip",
             "hdr_sdr":    self.chk_hdr_sdr.isChecked(),
             "out_dir":    self._get_outdir(),
@@ -2661,81 +2852,152 @@ class VideoPage(QWidget):
         self.prog.setValue(100); self.prog_lbl.setText("Hotovo!")
         QMessageBox.information(self, "Hotovo", "Konverze dokončena.")
 
-    def _load_audio_tracks(self):
-        """Načte audio stopy z prvního souboru v seznamu pomocí ffprobe."""
-        if not self.files:
-            QMessageBox.warning(self, "Žádné soubory", "Nejprve přidej video soubory."); return
-        if not FFPROBE:
-            QMessageBox.warning(self, "ffprobe chybí", "ffprobe nebyl nalezen v PATH."); return
-        video = self.files[0]
-        try:
-            r = subprocess.run(
-                [FFPROBE,"-v","quiet","-print_format","json","-show_streams",video],
-                capture_output=True, text=True, timeout=15)
-            data = json.loads(r.stdout)
-        except Exception as e:
-            QMessageBox.warning(self,"Chyba",f"ffprobe selhal:\n{e}"); return
+    # ── Audio stopy po souborech ──────────────────────────────────────────────
+    def _ensure_audio_state(self):
+        if not hasattr(self, "_a_streams"):
+            self._a_streams = {}   # cesta → seznam stop
+            self._a_sel = {}       # cesta → seznam indexů k zachování
+            self._a_manual = set() # soubory, kde uživatel vybíral ručně
+            self._a_threads = []
 
-        audio_streams = [s for s in data.get("streams",[]) if s.get("codec_type")=="audio"]
-        if not audio_streams:
-            QMessageBox.information(self,"Žádné stopy","Video neobsahuje žádné audio stopy."); return
+    def _probe_audio_async(self, paths):
+        self._ensure_audio_state()
+        paths = [p for p in paths if p not in self._a_streams]
+        if not paths: return
+        t = AudioProbeThread(paths)
+        t.probed.connect(self._on_audio_probed)
+        t.finished.connect(lambda t=t: self._a_threads.remove(t) if t in self._a_threads else None)
+        self._a_threads.append(t); t.start()
 
-        self.audio_track_list.itemChanged.disconnect()
+    def _on_audio_probed(self, path, streams):
+        self._ensure_audio_state()
+        if path not in self.files: return
+        self._a_streams[path] = streams
+        if path not in self._a_manual:
+            self._a_sel[path] = auto_audio_pick(streams) if (self.chk_cz.isChecked() and streams) \
+                else [st["index"] for st in streams]
+        self._mark_audio_badge(path)
+        cur = self.file_list.currentItem()
+        if cur is not None and cur.toolTip() == path:
+            self._show_tracks(path)
+
+    def _audio_badge(self, path):
+        streams = self._a_streams.get(path)
+        if not streams: return ""
+        sel = set(self._a_sel.get(path, []))
+        langs = [st["lang"] for st in streams if st["index"] in sel]
+        return " 🔊 " + ",".join(langs) if langs else ""
+
+    def _mark_audio_badge(self, path):
+        for i in range(self.file_list.count()):
+            it = self.file_list.item(i)
+            if it.toolTip() == path:
+                it.setData(Qt.ItemDataRole.UserRole + 20, self._audio_badge(path))
+                self.file_list.viewport().update(); break
+
+    def _on_file_selected(self, cur, _prev=None):
+        if cur is None:
+            self.audio_track_list.clear(); self.track_file_lbl.setText("Klikni na soubor v seznamu – zobrazí se jeho stopy.")
+            return
+        path = cur.toolTip()
+        self._ensure_audio_state()
+        if path in self._a_streams: self._show_tracks(path)
+        else:
+            self.track_file_lbl.setText(f"{Path(path).name}: načítám stopy…")
+            self.audio_track_list.clear()
+            self._probe_audio_async([path])
+
+    def _show_tracks(self, path):
+        streams = self._a_streams.get(path, [])
+        sel = set(self._a_sel.get(path, []))
+        self.audio_track_list.blockSignals(True)
         self.audio_track_list.clear()
+        if not streams:
+            self.track_file_lbl.setText(f"{Path(path).name}: žádné audio stopy.")
+        else:
+            self.track_file_lbl.setText(f"{Path(path).name}: {len(streams)} stop")
+        for st in streams:
+            br = f", {int(st['br'])//1000}kbps" if str(st["br"]).isdigit() else ""
+            lbl = f"{'🇨🇿 ' if is_czech_stream(st) else ''}Stopa {st['index']}: {st['codec'].upper()} [{st['lang']}] {st['ch']}ch/{st['sr']}Hz{br}"
+            if st["title"]: lbl += f"  – {st['title']}"
+            it = QListWidgetItem(lbl)
+            it.setFlags(it.flags() | Qt.ItemFlag.ItemIsUserCheckable)
+            it.setCheckState(Qt.CheckState.Checked if st["index"] in sel else Qt.CheckState.Unchecked)
+            it.setData(Qt.ItemDataRole.UserRole, st["index"])
+            self.audio_track_list.addItem(it)
+        self.audio_track_list.blockSignals(False)
 
-        # Položka "Všechny stopy"
-        all_item = QListWidgetItem("☑ Všechny stopy (výchozí)")
-        all_item.setFlags(all_item.flags() | Qt.ItemFlag.ItemIsUserCheckable)
-        all_item.setCheckState(Qt.CheckState.Unchecked)
-        all_item.setData(Qt.ItemDataRole.UserRole, "all")
-        self.audio_track_list.addItem(all_item)
+    def _current_path(self):
+        cur = self.file_list.currentItem()
+        return cur.toolTip() if cur is not None else None
 
-        for s in audio_streams:
-            idx   = s.get("index","?")
-            codec = s.get("codec_name","?")
-            tags  = s.get("tags",{})
-            lang  = tags.get("language", tags.get("LANGUAGE","und"))
-            title = tags.get("title", tags.get("TITLE",""))
-            ch    = s.get("channels","?")
-            sr    = s.get("sample_rate","?")
-            br    = s.get("bit_rate","")
-            br_s  = f", {int(br)//1000}kbps" if br else ""
-            lbl   = f"Stopa {idx}: {codec.upper()} [{lang}] {ch}ch/{sr}Hz{br_s}"
-            if title: lbl += f"  – {title}"
-            item  = QListWidgetItem(lbl)
-            item.setFlags(item.flags() | Qt.ItemFlag.ItemIsUserCheckable)
-            item.setCheckState(Qt.CheckState.Checked)
-            item.setData(Qt.ItemDataRole.UserRole, str(idx))
-            self.audio_track_list.addItem(item)
+    def _on_track_item_changed(self, _it):
+        path = self._current_path()
+        if not path: return
+        self._ensure_audio_state()
+        sel = [self.audio_track_list.item(i).data(Qt.ItemDataRole.UserRole)
+               for i in range(self.audio_track_list.count())
+               if self.audio_track_list.item(i).checkState() == Qt.CheckState.Checked]
+        self._a_sel[path] = sel; self._a_manual.add(path)
+        self._mark_audio_badge(path)
 
-        def _on_item_changed(item):
-            if item.data(Qt.ItemDataRole.UserRole) == "all":
-                if item.checkState() == Qt.CheckState.Checked:
-                    for i in range(1, self.audio_track_list.count()):
-                        it = self.audio_track_list.item(i)
-                        it.setCheckState(Qt.CheckState.Unchecked)
-                        it.setFlags(it.flags() & ~Qt.ItemFlag.ItemIsEnabled)
-                else:
-                    for i in range(1, self.audio_track_list.count()):
-                        it = self.audio_track_list.item(i)
-                        it.setFlags(it.flags() | Qt.ItemFlag.ItemIsEnabled)
-                        it.setCheckState(Qt.CheckState.Checked)
-        self.audio_track_list.itemChanged.connect(_on_item_changed)
+    def _set_current_audio(self, how):
+        path = self._current_path()
+        if not path:
+            QMessageBox.information(self, "Vyber soubor", "Nejdřív klikni na soubor v seznamu."); return
+        self._ensure_audio_state()
+        streams = self._a_streams.get(path)
+        if streams is None:
+            self._probe_audio_async([path]); return
+        self._a_sel[path] = auto_audio_pick(streams) if how == "cz" else [st["index"] for st in streams]
+        self._a_manual.add(path)
+        self._show_tracks(path); self._mark_audio_badge(path)
+
+    def _cz_for_all(self):
+        self._ensure_audio_state()
+        self._a_manual.clear()
+        for p in self.files:
+            if p in self._a_streams:
+                self._a_sel[p] = auto_audio_pick(self._a_streams[p])
+                self._mark_audio_badge(p)
+        self._probe_audio_async(self.files)
+        path = self._current_path()
+        if path in self._a_streams: self._show_tracks(path)
+
+    def _on_cz_toggled(self, on):
+        self._ensure_audio_state()
+        for p, streams in self._a_streams.items():
+            if p in self._a_manual: continue
+            self._a_sel[p] = auto_audio_pick(streams) if (on and streams) else [st["index"] for st in streams]
+            self._mark_audio_badge(p)
+        path = self._current_path()
+        if path in self._a_streams: self._show_tracks(path)
+
+    def _audio_maps_for(self, path):
+        """-map argumenty pro soubor (+ správné výchozí stopy)."""
+        self._ensure_audio_state()
+        streams = self._a_streams.get(path)
+        if streams is None:
+            streams = probe_audio_streams(path)
+            self._a_streams[path] = streams
+            if path not in self._a_sel:
+                self._a_sel[path] = auto_audio_pick(streams) if (self.chk_cz.isChecked() and streams) \
+                    else [st["index"] for st in streams]
+        sel = self._a_sel.get(path)
+        if not streams or not sel or len(sel) == len(streams):
+            return ["-map", "0:a?"]
+        maps = []
+        for n, idx in enumerate(sel):
+            maps += ["-map", f"0:{idx}"]
+        for n in range(len(sel)):
+            maps += [f"-disposition:a:{n}", "default" if n == 0 else "0"]
+        return maps
+
+    def _get_audio_track_maps_by_file(self):
+        return {p: self._audio_maps_for(p) for p in self.files}
 
     def _get_audio_track_maps(self):
-        """Vrátí list -map argumentů pro vybrané audio stopy."""
-        count = self.audio_track_list.count()
-        if count == 0: return ["-map","0:a?"]
-        all_item = self.audio_track_list.item(0)
-        if all_item and all_item.data(Qt.ItemDataRole.UserRole)=="all":
-            if all_item.checkState() == Qt.CheckState.Checked:
-                return ["-map","0:a?"]
-        maps = []
-        for i in range(1, count):
-            item = self.audio_track_list.item(i)
-            if item and item.checkState() == Qt.CheckState.Checked:
-                maps += ["-map", f"0:{item.data(Qt.ItemDataRole.UserRole)}"]
-        return maps if maps else ["-map","0:a?"]
+        return ["-map", "0:a?"]
 
 
 # ══════════════════════════════════════════════════════════════════════════════
@@ -3275,7 +3537,7 @@ class SubtitleBurnWorker(QThread):
 
         # Audio výstup
         audio_mode = s.get("audio_mode", "copy")
-        audio_maps = s.get("audio_maps", ["-map", "0:a?"])
+        audio_maps = (s.get("audio_maps_by") or {}).get(video) or s.get("audio_maps", ["-map", "0:a?"])
         if audio_mode == "strip":
             cmd += ["-an", "-map", "0:v:0"]
         elif audio_mode == "copy":
@@ -3494,7 +3756,7 @@ class SubtitlePreview(QWidget):
         p.end()
 
 
-class SubtitleBurnPage(ThreadSafeUI):
+class SubtitleBurnPage(AudioSelMixin, ThreadSafeUI):
     def __init__(self):
         super().__init__()
         self.video_files = []   # [(video_path, subtitle_path)]
@@ -3576,7 +3838,7 @@ class SubtitleBurnPage(ThreadSafeUI):
         left.addLayout(mkv_row)
 
         # Výstupní složka
-        self.outdir_widget, self._get_outdir, self._set_outdir = make_outdir_row(self)
+        self.outdir_widget, self._get_outdir, self._set_outdir = make_outdir_row(self, "burn")
         left.addWidget(self.outdir_widget)
 
         # Suffix výstupního souboru
@@ -3748,6 +4010,7 @@ class SubtitleBurnPage(ThreadSafeUI):
             sig.connect(lambda *_: self._refresh_preview())
         self._frame_worker = None
         self.pair_table.currentCellChanged.connect(lambda r, *_: self._on_pair_selected(r))
+        self.pair_table.currentCellChanged.connect(lambda *_: self._as_selected())
         self._on_size_changed(self.spin_size.value())
         self._set_preview_res("1080p")
 
@@ -3926,26 +4189,35 @@ class SubtitleBurnPage(ThreadSafeUI):
         sep_aud.setStyleSheet(f"background:{C['border']};max-height:1px;")
         gav.addWidget(sep_aud, 4, 0, 1, 2)
 
-        tracks_lbl = QLabel("Výběr audio stop:")
+        tracks_lbl = QLabel("Audio stopy (u každého videa zvlášť):")
         tracks_lbl.setObjectName("muted")
         gav.addWidget(tracks_lbl, 5, 0, 1, 2)
 
-        btn_load_sub_tracks = QPushButton("🔍 Načíst stopy ze souboru")
-        btn_load_sub_tracks.setToolTip("Načte audio stopy z prvního videa v seznamu")
-        btn_load_sub_tracks.clicked.connect(self._load_audio_tracks_sub)
-        gav.addWidget(btn_load_sub_tracks, 6, 0, 1, 2)
+        self.sub_chk_cz = QCheckBox("🇨🇿 Automaticky nechat jen českou stopu (když existuje)")
+        self.sub_chk_cz.setChecked(True)
+        self.sub_chk_cz.setToolTip("U každého videa se vybere česká audio stopa; pokud ji nemá, zachovají se všechny.\nVýběr lze u každého videa ručně změnit.")
+        gav.addWidget(self.sub_chk_cz, 6, 0, 1, 2)
+
+        self.sub_track_lbl = QLabel("Klikni na řádek v tabulce – zobrazí se stopy jeho videa.")
+        self.sub_track_lbl.setObjectName("muted"); self.sub_track_lbl.setWordWrap(True)
+        gav.addWidget(self.sub_track_lbl, 7, 0, 1, 2)
 
         self.sub_audio_track_list = QListWidget()
         self.sub_audio_track_list.setSelectionMode(QAbstractItemView.SelectionMode.NoSelection)
-        self.sub_audio_track_list.setMaximumHeight(90)
-        self.sub_audio_track_list.setToolTip("Zaškrtni stopy které chceš zachovat.\nPrázdný = všechny stopy.")
-        default_sub_item = QListWidgetItem("☑ Všechny stopy (výchozí)")
-        default_sub_item.setFlags(default_sub_item.flags() | Qt.ItemFlag.ItemIsUserCheckable)
-        default_sub_item.setCheckState(Qt.CheckState.Checked)
-        default_sub_item.setData(Qt.ItemDataRole.UserRole, "all")
-        self.sub_audio_track_list.addItem(default_sub_item)
-        self.sub_audio_track_list.itemChanged.connect(lambda _: None)
-        gav.addWidget(self.sub_audio_track_list, 7, 0, 1, 2)
+        self.sub_audio_track_list.setMaximumHeight(110)
+        self.sub_audio_track_list.setToolTip("Zaškrtni stopy, které chceš u vybraného videa zachovat.")
+        gav.addWidget(self.sub_audio_track_list, 8, 0, 1, 2)
+
+        _tb = QHBoxLayout()
+        _b1 = QPushButton("🇨🇿 Jen česky"); _b2 = QPushButton("Všechny stopy"); _b3 = QPushButton("🇨🇿 Česky u všech")
+        _b1.clicked.connect(lambda: self._as_set_current("cz"))
+        _b2.clicked.connect(lambda: self._as_set_current("all"))
+        _b3.clicked.connect(self._as_cz_all)
+        for _b in (_b1, _b2, _b3): _tb.addWidget(_b)
+        gav.addLayout(_tb, 9, 0, 1, 2)
+
+        self._as_list = self.sub_audio_track_list; self._as_chk = self.sub_chk_cz; self._as_lbl = self.sub_track_lbl
+        self._as_init()
 
         right.addWidget(grp_aud)
         _sub_update_audio()
@@ -3969,7 +4241,7 @@ class SubtitleBurnPage(ThreadSafeUI):
         btn_sp_del.clicked.connect(self._sub_delete_profile)
         sp_btns.addWidget(btn_sp_save, 1); sp_btns.addWidget(btn_sp_del)
         sp_lay.addLayout(sp_btns)
-        right.addWidget(grp_sprof)
+        right.insertWidget(0, grp_sprof)
         right.addStretch()
 
         right_sw = QWidget()
@@ -4215,82 +4487,15 @@ class SubtitleBurnPage(ThreadSafeUI):
             pass
 
     # ── Přidání páru video+titulky ────────────────────────────────────────────
-    def _load_audio_tracks_sub(self):
-        """Načte audio stopy z prvního videa v párové tabulce."""
-        if not self.video_files:
-            QMessageBox.warning(self, "Žádné soubory", "Nejprve přidej páry video+titulky."); return
-        if not FFPROBE:
-            QMessageBox.warning(self, "ffprobe chybí", "ffprobe nebyl nalezen."); return
+    def _as_paths(self):
+        return [v for v, _s in self.video_files]
 
-        video = self.video_files[0][0]
-        try:
-            r = subprocess.run(
-                [FFPROBE,"-v","quiet","-print_format","json","-show_streams",video],
-                capture_output=True, text=True, timeout=15)
-            data = json.loads(r.stdout)
-        except Exception as e:
-            QMessageBox.warning(self,"Chyba",f"ffprobe selhal:\n{e}"); return
-
-        audio_streams = [s for s in data.get("streams",[]) if s.get("codec_type")=="audio"]
-        if not audio_streams:
-            QMessageBox.information(self,"Žádné stopy","Video neobsahuje žádné audio stopy."); return
-
-        self.sub_audio_track_list.itemChanged.disconnect()
-        self.sub_audio_track_list.clear()
-
-        all_item = QListWidgetItem("☑ Všechny stopy (výchozí)")
-        all_item.setFlags(all_item.flags() | Qt.ItemFlag.ItemIsUserCheckable)
-        all_item.setCheckState(Qt.CheckState.Unchecked)
-        all_item.setData(Qt.ItemDataRole.UserRole, "all")
-        self.sub_audio_track_list.addItem(all_item)
-
-        for s in audio_streams:
-            idx2  = s.get("index","?")
-            codec = s.get("codec_name","?")
-            tags  = s.get("tags",{})
-            lang  = tags.get("language", tags.get("LANGUAGE","und"))
-            title = tags.get("title", tags.get("TITLE",""))
-            ch    = s.get("channels","?")
-            sr    = s.get("sample_rate","?")
-            br    = s.get("bit_rate","")
-            br_s  = f", {int(br)//1000}kbps" if br else ""
-            lbl   = f"Stopa {idx2}: {codec.upper()} [{lang}] {ch}ch/{sr}Hz{br_s}"
-            if title: lbl += f"  – {title}"
-            item  = QListWidgetItem(lbl)
-            item.setFlags(item.flags() | Qt.ItemFlag.ItemIsUserCheckable)
-            item.setCheckState(Qt.CheckState.Checked)
-            item.setData(Qt.ItemDataRole.UserRole, str(idx2))
-            self.sub_audio_track_list.addItem(item)
-
-        def _on_item_changed(item):
-            if item.data(Qt.ItemDataRole.UserRole) == "all":
-                if item.checkState() == Qt.CheckState.Checked:
-                    for i in range(1, self.sub_audio_track_list.count()):
-                        it = self.sub_audio_track_list.item(i)
-                        it.setCheckState(Qt.CheckState.Unchecked)
-                        it.setFlags(it.flags() & ~Qt.ItemFlag.ItemIsEnabled)
-                else:
-                    for i in range(1, self.sub_audio_track_list.count()):
-                        it = self.sub_audio_track_list.item(i)
-                        it.setFlags(it.flags() | Qt.ItemFlag.ItemIsEnabled)
-                        it.setCheckState(Qt.CheckState.Checked)
-        self.sub_audio_track_list.itemChanged.connect(_on_item_changed)
+    def _as_current(self):
+        r = self.pair_table.currentRow()
+        return self.video_files[r][0] if 0 <= r < len(self.video_files) else None
 
     def _get_audio_track_maps_sub(self):
-        """Vrátí -map argumenty pro vybrané audio stopy v SubtitleBurnPage."""
-        count = self.sub_audio_track_list.count()
-        if count == 0: return ["-map","0:a?"]
-        all_item = self.sub_audio_track_list.item(0)
-        if all_item and all_item.data(Qt.ItemDataRole.UserRole) == "all":
-            if all_item.checkState() == Qt.CheckState.Checked:
-                return ["-map","0:a?"]
-        maps = []
-        for i in range(1, count):
-            item = self.sub_audio_track_list.item(i)
-            if item and item.checkState() == Qt.CheckState.Checked:
-                maps += ["-map", f"0:{item.data(Qt.ItemDataRole.UserRole)}"]
-        return maps if maps else ["-map","0:a?"]
-
+        return ["-map", "0:a?"]
 
     def _add_pair(self):
         video, _ = _pick_open_file(self, "Vybrat video soubor", "",
@@ -4475,6 +4680,7 @@ class SubtitleBurnPage(ThreadSafeUI):
         self.pair_table.item(r, 2).setToolTip(out)
         self.video_files.append((video, sub))
         self.count_lbl.setText(f"{len(self.video_files)} párů")
+        self._as_probe([video])
 
     def _add_from_mkv(self):
         """Načte embedded titulkové stopy z MKV souboru a nabídne výběr."""
@@ -4751,6 +4957,7 @@ class SubtitleBurnPage(ThreadSafeUI):
 
     def _clear(self):
         self.video_files.clear()
+        self._a_streams.clear(); self._a_sel.clear(); self._a_manual.clear(); self._as_list.clear()
         self.pair_table.setRowCount(0)
         self.count_lbl.setText("0 párů")
 
@@ -4808,6 +5015,7 @@ class SubtitleBurnPage(ThreadSafeUI):
             "audio_ch":      self.sub_combo_audio_ch.currentText(),
             "hdr_sdr":       self.sub_chk_hdr_sdr.isChecked(),
             "audio_maps":    self._get_audio_track_maps_sub(),
+            "audio_maps_by": self._as_maps_by_file(),
         }
 
     def _start(self):
@@ -4895,7 +5103,7 @@ class AudioPage(QWidget):
         fb.addStretch(); fb.addWidget(self.count_lbl)
         left.addLayout(fb); left.addWidget(self.file_list)
 
-        self.outdir_w, self._get_outdir, self._set_outdir = make_outdir_row(self)
+        self.outdir_w, self._get_outdir, self._set_outdir = make_outdir_row(self, "audio")
         left.addWidget(self.outdir_w)
 
         self.prog=QProgressBar(); self.prog.setValue(0)
@@ -5387,7 +5595,7 @@ class MkvPage(ThreadSafeUI):
         cl.addWidget(top)
 
         # Výstupní složka
-        ow,self._get_outdir,self._set_outdir=make_outdir_row(self)
+        ow,self._get_outdir,self._set_outdir=make_outdir_row(self, "mkv")
         cl.addWidget(ow)
 
         # Log
@@ -6276,7 +6484,7 @@ class SubtitleTranslatePage(QWidget):
         left.addLayout(btn_row)
 
         # Výstupní složka
-        self.outdir_widget, self._get_outdir, self._set_outdir = make_outdir_row(self)
+        self.outdir_widget, self._get_outdir, self._set_outdir = make_outdir_row(self, "translate")
         left.addWidget(self.outdir_widget)
 
         # Progress
@@ -6911,7 +7119,7 @@ class TrimJoinPage(QWidget):
         self.tabs.setMinimumHeight(520)
         cl.addWidget(self.tabs)
         # společná spodní část
-        self.outdir_widget, self._get_outdir, self._set_outdir = make_outdir_row(self)
+        self.outdir_widget, self._get_outdir, self._set_outdir = make_outdir_row(self, "trim")
         cl.addWidget(self.outdir_widget)
         self.prog = QProgressBar(); self.prog.setValue(0); cl.addWidget(self.prog)
         row = QHBoxLayout(); row.setSpacing(12)

@@ -1,4 +1,10 @@
-# MediaForge 2.5.1
+# MediaForge 2.5.2
+
+## Novinky ve verzi 2.5.2
+
+- **Audio stopy po souborech** (sekce Video i Titulky): stopy se načtou automaticky u každého souboru zvlášť, výchozí je **jen česká stopa** (jazyk cs/cze nebo „CZ“ v názvu; když ji soubor nemá, zůstanou všechny). U každého souboru lze výběr ručně změnit, tlačítka „Jen česky“, „Všechny stopy“, „Česky u všech“. Vybraná stopa se nastaví jako výchozí.
+- **Vypalování titulků:** blok Profil je nahoře.
+- **Výstupní složka se pamatuje** v každé sekci (Video, Titulky, Audio, MKV, Překlad, Ořez); tlačítko ↩ ji zruší.
 
 ## Novinky ve verzi 2.5.1
 
@@ -28,10 +34,10 @@ extrakce titulků z MKV a překlad titulků.
 
 | Systém | Soubor | Příkaz |
 |---|---|---|
-| Windows (instalátor) | `MediaForge-Setup-2.5.1.exe` | spustit |
+| Windows (instalátor) | `MediaForge-Setup-2.5.2.exe` | spustit |
 | Windows (portable) | `MediaForge.exe` | spustit, nic se neinstaluje |
-| Fedora / openSUSE | `mediaforge-2.5.1-1.noarch.rpm` | `sudo dnf install ./mediaforge-2.5.1-1.noarch.rpm` |
-| Debian / Ubuntu | `mediaforge_2.5.1_all.deb` | `sudo apt install ./mediaforge_2.5.1_all.deb` |
+| Fedora / openSUSE | `mediaforge-2.5.2-1.noarch.rpm` | `sudo dnf install ./mediaforge-2.5.2-1.noarch.rpm` |
+| Debian / Ubuntu | `mediaforge_2.5.2_all.deb` | `sudo apt install ./mediaforge_2.5.2_all.deb` |
 
 Windows verze má ffmpeg a ffprobe zabalené uvnitř, nic se nestahuje.
 Na Linuxu se používá systémový `ffmpeg` (na Fedoře plná verze vyžaduje
@@ -57,7 +63,7 @@ release/                 hotové balíčky (jen v ZIPu, v gitu ignorováno)
 
 ## Build
 
-**Nejjednodušeji přes GitHub Actions:** pushni tag `v2.5.1`, workflow `Build MediaForge`
+**Nejjednodušeji přes GitHub Actions:** pushni tag `v2.5.2`, workflow `Build MediaForge`
 postaví `.exe`, instalátor, `.deb` i `.rpm` a přiloží je k novému GitHub Release.
 Windows počítač nepotřebuješ.
 
@@ -69,7 +75,7 @@ build_windows.bat
 ```
 
 Skript stáhne ffmpeg, postaví `windows\dist\MediaForge.exe` (onefile) a pokud je
-v PATH `makensis`, i `windows\MediaForge-Setup-2.5.1.exe`.
+v PATH `makensis`, i `windows\MediaForge-Setup-2.5.2.exe`.
 
 **Lokálně na Linuxu:**
 
