@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# MediaForge v2.5
+# MediaForge v2.5.1
 # Autor: Marek Chromý
 # Licence: MIT
 
@@ -19,7 +19,7 @@ GPU akcelerace na Linuxu:
   Intel  → VAAPI (h264_vaapi / hevc_vaapi)  – /dev/dri/renderD128
 """
 
-import sys, os, re, json, shutil, subprocess, platform, time, threading, zipfile, urllib.request, functools
+import threading, hashlib, sys, os, re, json, shutil, subprocess, platform, time, threading, zipfile, urllib.request, functools
 from pathlib import Path
 
 from PyQt6.QtWidgets import (
@@ -28,7 +28,8 @@ from PyQt6.QtWidgets import (
     QListWidget, QListWidgetItem, QGroupBox, QSplitter, QFrame,
     QMessageBox, QSpinBox, QCheckBox, QTextEdit, QLineEdit,
     QAbstractItemView, QTableWidget, QTableWidgetItem, QHeaderView,
-    QScrollArea, QGridLayout, QSizePolicy, QStackedWidget, QSlider
+    QScrollArea, QGridLayout, QSizePolicy, QStackedWidget, QSlider,
+    QStyledItemDelegate, QStyle, QTabWidget, QDoubleSpinBox
 )
 from PyQt6.QtCore import Qt, QThread, pyqtSignal, QSize, QUrl, QMimeData, QTimer, QPoint, QPointF, QRectF
 from PyQt6.QtGui import QFont, QFontMetricsF, QColor, QDragEnterEvent, QDropEvent, QPainter, QLinearGradient, QBrush, QPen, QIcon, QPixmap, QPolygon, QPolygonF, QPainterPath
@@ -280,7 +281,8 @@ def _make_theme(b):
         "border": b["border"], "border2": _mix(b["border"], b["text"], .22),
         "accent": acc, "accent2": b["accent2"], "accent_h": _lighten(acc),
         "accent_dim": _mix(acc, b["surface"], .86), "accent_text": acc_text,
-        "on_accent": "#ffffff" if _contrast("#ffffff", mid) >= 2.1 else "#0b0f14",
+        "on_accent": max(("#ffffff", "#0b0f14"),
+                         key=lambda c: min(_contrast(c, acc), _contrast(c, b["accent2"]), _contrast(c, mid))),
         "text": b["text"], "text2": _mix(b["text"], b["muted"], .5), "muted": b["muted"],
         "success": b["ok"], "error": b["danger"], "warning": b["warn"], "info": b["accent2"],
         "sidebar_bg": b["side"], "sidebar_w": "244",
@@ -384,18 +386,18 @@ QWidget {{ background-color: transparent; color: {t['text']};
 QMainWindow, QDialog {{ background-color: {t['bg']}; }}
 QMessageBox {{ background-color: {t['bg']}; }}
 
-QGroupBox {{ background-color: {t['card']}; border: 1px solid {t['border']}; border-radius: 16px;
-    margin-top: 0px; padding: 40px 16px 14px 16px; }}
-QGroupBox::title {{ subcontrol-origin: padding; subcontrol-position: top left; left: 18px; top: 14px;
+QGroupBox {{ background-color: {t['card']}; border: 1px solid {t['border']}; border-radius: 18px;
+    margin-top: 0px; padding: 46px 20px 18px 20px; }}
+QGroupBox::title {{ subcontrol-origin: padding; subcontrol-position: top left; left: 22px; top: 17px;
     padding: 0; background-color: transparent; color: {t['muted']}; font-size: 11px; font-weight: 700; }}
 
 QPushButton {{ background-color: {t['card2']}; color: {t['text']}; border: 1px solid {t['border']};
-    border-radius: 10px; padding: 7px 16px; font-size: 13px; font-weight: 600; min-height: 34px; outline: 0; }}
+    border-radius: 12px; padding: 8px 20px; font-size: 13px; font-weight: 600; min-height: 38px; outline: 0; }}
 QPushButton:hover {{ border-color: {t['accent']}; color: {t['accent_text']}; }}
 QPushButton:pressed {{ background-color: {t['accent_dim']}; border-color: {t['accent']}; }}
 QPushButton:disabled {{ background-color: {t['card']}; color: {t['muted']}; border-color: {t['border']}; }}
 QPushButton#primary {{ background: {g}; color: {oa}; border: none; font-weight: 700; font-size: 15px;
-    min-height: 44px; border-radius: 12px; padding: 8px 26px; }}
+    min-height: 50px; border-radius: 14px; padding: 10px 30px; }}
 QPushButton#primary:hover {{ background: {gh}; color: {oa}; }}
 QPushButton#primary:pressed {{ background: {t['accent']}; }}
 QPushButton#primary:disabled {{ background: {t['border']}; color: {t['muted']}; }}
@@ -403,13 +405,13 @@ QPushButton#danger {{ background-color: transparent; color: {t['error']}; border
 QPushButton#danger:hover {{ background-color: {t['error']}; color: white; border-color: {t['error']}; }}
 QPushButton#danger:disabled {{ background-color: transparent; color: {t['muted']}; border-color: {t['border']}; }}
 QPushButton#pill {{ background-color: {t['card2']}; color: {t['text2']}; border: 1px solid {t['border']};
-    border-radius: 16px; padding: 5px 14px; font-size: 12px; min-height: 28px; }}
+    border-radius: 17px; padding: 5px 16px; font-size: 12px; min-height: 28px; }}
 QPushButton#pill:hover {{ background-color: {t['accent_dim']}; border-color: {t['accent']}; color: {t['accent_text']}; }}
 QPushButton#pill_active {{ background: {g}; color: {oa}; border: none; border-radius: 16px;
     padding: 5px 14px; font-size: 12px; font-weight: 600; min-height: 28px; }}
 
 QComboBox {{ background-color: {t['field']}; border: 1px solid {t['border']}; border-radius: 10px;
-    padding: 6px 12px; color: {t['text']}; min-height: 36px; }}
+    padding: 7px 14px; color: {t['text']}; min-height: 38px; }}
 QComboBox:hover {{ border-color: {t['border2']}; }}
 QComboBox:focus, QComboBox:on {{ border-color: {t['accent']}; }}
 QComboBox::drop-down {{ border: none; width: 30px; }}
@@ -419,7 +421,7 @@ QComboBox QAbstractItemView {{ background-color: {t['card']}; border: 1px solid 
     outline: none; padding: 4px; selection-background-color: {t['accent_dim']}; selection-color: {t['accent_text']}; }}
 
 QLineEdit, QSpinBox, QDoubleSpinBox {{ background-color: {t['field']}; border: 1px solid {t['border']};
-    border-radius: 10px; padding: 6px 12px; color: {t['text']}; min-height: 36px;
+    border-radius: 12px; padding: 7px 14px; color: {t['text']}; min-height: 38px;
     selection-background-color: {t['accent']}; selection-color: {oa}; }}
 QLineEdit:focus, QSpinBox:focus, QDoubleSpinBox:focus {{ border: 1px solid {t['accent']}; }}
 QLineEdit:hover, QSpinBox:hover, QDoubleSpinBox:hover {{ border-color: {t['border2']}; }}
@@ -428,9 +430,9 @@ QSpinBox::up-button:hover, QSpinBox::down-button:hover {{ background-color: {t['
 QSpinBox::up-arrow {{ image: url({spin_up}); width: 12px; height: 12px; }}
 QSpinBox::down-arrow {{ image: url({arrow_dn}); width: 12px; height: 12px; }}
 
-QListWidget {{ background-color: {t['card']}; border: 1px solid {t['border']}; border-radius: 16px; outline: none; padding: 8px; }}
-QListWidget::item {{ background-color: {t['field']}; border: 1px solid {t['border']}; border-radius: 12px;
-    padding: 11px 14px; margin: 3px 2px; color: {t['text']}; }}
+QListWidget {{ background-color: {t['card']}; border: 1px solid {t['border']}; border-radius: 18px; outline: none; padding: 12px; }}
+QListWidget::item {{ background-color: {t['field']}; border: 1px solid {t['border']}; border-radius: 14px;
+    padding: 13px 16px; margin: 4px 2px; color: {t['text']}; }}
 QListWidget::item:selected {{ background-color: {t['accent_dim']}; border: 1px solid {t['accent']}; color: {t['accent_text']}; }}
 QListWidget::item:hover:!selected {{ border-color: {t['border2']}; background-color: {t['card2']}; }}
 
@@ -438,9 +440,9 @@ QProgressBar {{ background-color: {t['field']}; border: 1px solid {t['border']};
     text-align: center; color: transparent; }}
 QProgressBar::chunk {{ background: qlineargradient(x1:0,y1:0,x2:1,y2:0,stop:0 {t['accent']},stop:1 {t['accent2']}); border-radius: 6px; }}
 
-QTextEdit, QPlainTextEdit {{ background-color: {t['card']}; border: 1px solid {t['border']}; border-radius: 16px;
+QTextEdit, QPlainTextEdit {{ background-color: {t['card']}; border: 1px solid {t['border']}; border-radius: 18px;
     color: {t['text2']}; font-family: "JetBrains Mono", "Fira Code", "DejaVu Sans Mono", "Consolas", monospace;
-    font-size: 12px; padding: 10px 12px; selection-background-color: {t['accent']}; selection-color: {oa}; }}
+    font-size: 12px; padding: 14px 16px; selection-background-color: {t['accent']}; selection-color: {oa}; }}
 
 QCheckBox {{ spacing: 10px; color: {t['text']}; }}
 QCheckBox::indicator {{ width: 18px; height: 18px; border: 2px solid {t['muted']}; border-radius: 6px; background-color: {t['field']}; }}
@@ -457,7 +459,7 @@ QHeaderView::section {{ background-color: {t['card']}; color: {t['muted']}; bord
     border-bottom: 1px solid {t['border']}; padding: 8px 10px; font-size: 11px; font-weight: 700; }}
 QHeaderView {{ background-color: transparent; border-radius: 10px; }}
 
-QSplitter::handle {{ background-color: {t['border']}; border-radius: 3px; }}
+QSplitter::handle {{ background-color: transparent; border-radius: 3px; }}
 QSplitter::handle:hover {{ background-color: {t['accent']}; }}
 
 QScrollBar:vertical {{ background: transparent; width: 10px; margin: 2px; }}
@@ -481,7 +483,7 @@ QMenu::item {{ padding: 7px 22px 7px 12px; border-radius: 6px; }}
 QMenu::item:selected {{ background-color: {t['card2']}; }}
 QMenu::separator {{ height: 1px; background: {t['border']}; margin: 5px 8px; }}
 
-QLabel#title {{ font-size: 26px; font-weight: 700; color: {t['text']}; }}
+QLabel#title {{ font-size: 28px; font-weight: 700; color: {t['text']}; }}
 QLabel#subtitle {{ font-size: 13px; color: {t['muted']}; }}
 QLabel#muted {{ color: {t['muted']}; font-size: 12px; }}
 QLabel#ok {{ color: {t['success']}; font-weight: 600; }}
@@ -490,6 +492,12 @@ QLabel#warn {{ color: {t['warning']}; font-weight: 600; }}
 QLabel#badge {{ background-color: {t['accent_dim']}; color: {t['accent_text']}; border-radius: 9px;
     padding: 2px 9px; font-size: 11px; font-weight: 700; }}
 QFrame#separator {{ background-color: {t['border']}; max-height: 1px; min-height: 1px; }}
+QTabWidget::pane {{ border: none; background: transparent; }}
+QTabBar {{ background: transparent; }}
+QTabBar::tab {{ background: transparent; color: {t['muted']}; padding: 11px 24px; border-radius: 13px;
+    margin: 0 8px 6px 0; font-weight: 700; font-size: 14px; }}
+QTabBar::tab:selected {{ background-color: {t['accent_dim']}; color: {t['accent_text']}; }}
+QTabBar::tab:hover:!selected {{ background-color: {t['card2']}; color: {t['text']}; }}
 QToolTip {{ background-color: {t['card2']}; color: {t['text']}; border: 1px solid {t['border']};
     border-radius: 8px; padding: 6px 9px; font-size: 12px; }}
 """
@@ -825,16 +833,16 @@ def _make_fallback_icon():
 #  SIDEBAR  –  Fluent/Plasma styl s přepínačem témat
 # ══════════════════════════════════════════════════════════════════════════════
 
-APP_VERSION = "2.5"
+APP_VERSION = "2.5.1"
 APP_AUTHOR  = "Marek Chromý"
 
 MODULES = [
     ("🎬", "Video",        "Konverze a komprese videa s GPU akcelerací"),
     ("🔤", "Titulky",      "Vypálení titulků přímo do obrazu s nastavením stylu"),
-    ("🎵", "Audio",        "Hromadná konverze audio souborů (MP3, FLAC, WAV, OGG...)"),
-    ("📦", "MP3 Batch",    "Překonvertuj celou složku MP3 na nižší bitrate"),
+    ("🎵", "Audio",        "Konverze souborů i celých složek, profily, ID3 tagy"),
     ("📝", "MKV Titulky",  "Extrakce titulků z MKV souborů do SRT/ASS"),
-    ("🌍", "Překlad",      "Překlad SRT titulků do jiného jazyka (Google Translate)"),
+    ("🌍", "Překlad",      "Překlad SRT titulků do jiného jazyka (Gemini, DeepL, Microsoft, Google)"),
+    ("✂", "Ořez",         "Vystřihni část videa nebo spoj klipy – bez ztráty kvality"),
 ]
 
 
@@ -863,14 +871,13 @@ def paint_nav_icon(p, idx, x, y, size, color, width=1.8):
         p.drawPath(path)
         p.drawEllipse(P(6.5, 18), 2.5, 2.5)
         p.drawEllipse(P(16.5, 16), 2.5, 2.5)
-    elif idx == 3:    # MP3 Batch (krabice)
-        p.drawPolygon(QPolygonF([P(3, 8), P(12, 3), P(21, 8), P(21, 16), P(12, 21), P(3, 16)]))
-        p.drawPolyline(QPolygonF([P(3, 8), P(12, 13), P(21, 8)]))
-        p.drawLine(P(12, 13), P(12, 21))
-    elif idx == 4:    # MKV Titulky (dokument)
+    elif idx == 3:    # MKV Titulky (dokument)
         p.drawPolygon(QPolygonF([P(6, 3), P(14, 3), P(19, 8), P(19, 21), P(6, 21)]))
         p.drawPolyline(QPolygonF([P(14, 3), P(14, 8), P(19, 8)]))
         p.drawLine(P(9, 13), P(16, 13)); p.drawLine(P(9, 17), P(14, 17))
+    elif idx == 5:    # Ořez (nůžky)
+        p.drawEllipse(P(6, 6.5), 2.6, 2.6); p.drawEllipse(P(6, 17.5), 2.6, 2.6)
+        p.drawLine(P(8.2, 8), P(20, 17)); p.drawLine(P(8.2, 16), P(20, 7))
     else:             # Překlad (glóbus)
         p.drawEllipse(P(12, 12), 9, 9)
         p.drawLine(P(3, 12), P(21, 12))
@@ -886,9 +893,9 @@ def paint_nav_icon(p, idx, x, y, size, color, width=1.8):
 NAV_TILES = [("#f43f5e", "#8b5cf6"),   # Video
              ("#eab308", "#f97316"),   # Titulky
              ("#0ea5e9", "#6366f1"),   # Audio
-             ("#f97316", "#f59e0b"),   # MP3 Batch
              ("#a855f7", "#ec4899"),   # MKV Titulky
-             ("#38bdf8", "#2563eb")]   # Překlad
+             ("#38bdf8", "#2563eb"),   # Překlad
+             ("#10b981", "#0ea5e9")]   # Ořez
 
 
 def paint_tile(p, idx, x, y, size, radius=None):
@@ -1172,13 +1179,277 @@ class Sidebar(QWidget):
 #  SPOLEČNÉ WIDGETY
 # ══════════════════════════════════════════════════════════════════════════════
 
+# ══════════════════════════════════════════════════════════════════════════════
+#  KARTY SOUBORŮ – náhled, informace o médiu, odhad velikosti
+# ══════════════════════════════════════════════════════════════════════════════
+
+INFO_ROLE = Qt.ItemDataRole.UserRole + 10
+KIND_ROLE = Qt.ItemDataRole.UserRole + 11
+_THUMB_DIR = None
+
+def _thumb_dir():
+    global _THUMB_DIR
+    if _THUMB_DIR is None:
+        import tempfile
+        _THUMB_DIR = Path(tempfile.gettempdir()) / "mediaforge_thumbs"
+        _THUMB_DIR.mkdir(exist_ok=True)
+    return _THUMB_DIR
+
+def fmt_dur(sec):
+    if not sec or sec <= 0: return "–"
+    sec = int(round(sec)); h, r = divmod(sec, 3600); m, s = divmod(r, 60)
+    return f"{h}:{m:02d}:{s:02d}" if h else f"{m}:{s:02d}"
+
+def fmt_size(b):
+    if b is None: return "–"
+    for unit, div in (("GB", 1 << 30), ("MB", 1 << 20), ("kB", 1 << 10)):
+        if b >= div: return f"{b/div:.1f} {unit}" if unit != "kB" else f"{b/div:.0f} {unit}"
+    return f"{int(b)} B"
+
+_CODEC_NAMES = {"h264": "H.264", "hevc": "H.265", "av1": "AV1", "vp9": "VP9", "mpeg4": "MPEG-4",
+                "mpeg2video": "MPEG-2", "wmv3": "WMV", "vc1": "VC-1", "aac": "AAC", "mp3": "MP3",
+                "ac3": "AC3", "eac3": "E-AC3", "dts": "DTS", "flac": "FLAC", "opus": "Opus",
+                "vorbis": "Vorbis", "wmav2": "WMA", "pcm_s16le": "WAV", "alac": "ALAC", "truehd": "TrueHD"}
+
+def probe_media(path):
+    """ffprobe → slovník s délkou, rozlišením, kodeky, bitratem. Nikdy nevyhodí výjimku."""
+    info = {"size": None, "duration": None, "w": None, "h": None, "vcodec": "", "acodec": "",
+            "fps": None, "vbr": None, "abr": None, "sr": None, "ch": None, "subs": 0, "atracks": 0}
+    try: info["size"] = os.path.getsize(path)
+    except OSError: pass
+    if not FFPROBE: return info
+    try:
+        r = subprocess.run([FFPROBE, "-v", "quiet", "-print_format", "json", "-show_format", "-show_streams", path],
+                           capture_output=True, text=True, timeout=25)
+        d = json.loads(r.stdout or "{}")
+    except Exception:
+        return info
+    fmt = d.get("format", {})
+    try: info["duration"] = float(fmt.get("duration"))
+    except (TypeError, ValueError): pass
+    total_br = None
+    try: total_br = float(fmt.get("bit_rate"))
+    except (TypeError, ValueError): pass
+    for st in d.get("streams", []):
+        t = st.get("codec_type")
+        if t == "video" and not info["vcodec"] and st.get("disposition", {}).get("attached_pic", 0) != 1:
+            info["vcodec"] = st.get("codec_name", "")
+            info["w"], info["h"] = st.get("width"), st.get("height")
+            try:
+                a, b = st.get("avg_frame_rate", "0/1").split("/"); info["fps"] = float(a) / float(b) if float(b) else None
+            except Exception: pass
+            try: info["vbr"] = float(st.get("bit_rate"))
+            except (TypeError, ValueError): pass
+            if info["duration"] is None:
+                try: info["duration"] = float(st.get("duration"))
+                except (TypeError, ValueError): pass
+        elif t == "audio":
+            info["atracks"] += 1
+            if not info["acodec"]:
+                info["acodec"] = st.get("codec_name", "")
+                try: info["abr"] = float(st.get("bit_rate"))
+                except (TypeError, ValueError): pass
+                try: info["sr"] = int(st.get("sample_rate"))
+                except (TypeError, ValueError): pass
+                info["ch"] = st.get("channels")
+        elif t == "subtitle":
+            info["subs"] += 1
+    if info["vbr"] is None and total_br and info["vcodec"]:
+        info["vbr"] = max(total_br - (info["abr"] or 128000), total_br * 0.5)
+    if info["abr"] is None and total_br and not info["vcodec"]:
+        info["abr"] = total_br
+    return info
+
+def media_meta_line(info, kind):
+    """Řádek pod názvem souboru: rozlišení · kodek · délka · velikost."""
+    if not info: return ""
+    parts = []
+    if kind == "video":
+        if info.get("w"): parts.append(f"{info['w']}×{info['h']}")
+        if info.get("vcodec"): parts.append(_CODEC_NAMES.get(info["vcodec"], info["vcodec"].upper()))
+        if info.get("fps"): parts.append(f"{info['fps']:.0f} fps")
+        if info.get("atracks"): parts.append(f"🔊{info['atracks']}")
+        if info.get("subs"): parts.append(f"💬{info['subs']}")
+    elif kind == "audio":
+        if info.get("acodec"): parts.append(_CODEC_NAMES.get(info["acodec"], info["acodec"].upper()))
+        if info.get("abr"): parts.append(f"{int(info['abr']/1000)} kbps")
+        if info.get("sr"): parts.append(f"{info['sr']/1000:g} kHz")
+    elif kind == "translate":
+        if info.get("cues") is not None: parts.append(f"{info['cues']} titulků")
+        if info.get("last"): parts.append(f"délka {fmt_dur(info['last'])}")
+    elif kind == "mkv":
+        if info.get("w"): parts.append(f"{info['w']}×{info['h']}")
+        if info.get("subs") is not None: parts.append(f"{info['subs']} titulků")
+    if info.get("duration"): parts.append(fmt_dur(info["duration"]))
+    if info.get("size") is not None: parts.append(fmt_size(info["size"]))
+    return "  ·  ".join(parts)
+
+def make_thumb(path, duration):
+    """Miniatura videa (jpg) z ~10 % délky; cache podle cesty+mtime."""
+    if not FFMPEG: return None
+    try:
+        key = hashlib.sha1(f"{path}|{os.path.getmtime(path)}".encode()).hexdigest()[:16]
+    except OSError:
+        return None
+    out = _thumb_dir() / f"{key}.jpg"
+    if out.exists(): return str(out)
+    t = max(0.0, min((duration or 0) * 0.1, 60.0))
+    try:
+        subprocess.run([FFMPEG, "-y", "-loglevel", "error", "-ss", f"{t:.2f}", "-i", path, "-frames:v", "1",
+                        "-vf", "scale=240:-2", "-q:v", "4", str(out)], capture_output=True, timeout=30)
+    except Exception:
+        return None
+    return str(out) if out.exists() else None
+
+
+class MediaInfoWorker(QThread):
+    info_ready = pyqtSignal(str, object, str)      # cesta, info, miniatura
+
+    def __init__(self, paths, kind):
+        super().__init__()
+        self.paths, self.kind = list(paths), kind
+
+    def run(self):
+        for p in self.paths:
+            info = probe_media(p)
+            thumb = make_thumb(p, info.get("duration")) if self.kind in ("video", "mkv") and info.get("vcodec") else ""
+            self.info_ready.emit(p, info, thumb or "")
+
+
+KIND_TILE = {"video": 0, "srt": 1, "audio": 2, "mkv": 3, "translate": 4, "trim": 5}
+
+
+class FileCardDelegate(QStyledItemDelegate):
+    """Vykreslí položku seznamu jako kartu: miniatura, název, informace o souboru."""
+    H = 78
+
+    def __init__(self, parent, kind="video"):
+        super().__init__(parent)
+        self.kind = kind
+
+    def sizeHint(self, option, index):
+        return QSize(option.rect.width(), self.H)
+
+    def paint(self, p, option, index):
+        lst = self.parent()
+        p.save()
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        r = QRectF(option.rect).adjusted(2, 4, -2, -4)
+        sel = bool(option.state & QStyle.StateFlag.State_Selected)
+        hov = bool(option.state & QStyle.StateFlag.State_MouseOver)
+        p.setPen(QPen(QColor(C["accent"] if sel else (C["border2"] if hov else C["border"])), 1.2))
+        p.setBrush(QColor(C["accent_dim"] if sel else (C["card2"] if hov else C["field"])))
+        p.drawRoundedRect(r, 14, 14)
+
+        path = index.data(Qt.ItemDataRole.ToolTipRole) or ""
+        data = index.data(INFO_ROLE) or {}
+        info = data.get("info")
+        thumb = data.get("pix")
+        # miniatura / dlaždice
+        th_h = r.height() - 16
+        th_w = th_h * 16 / 9 if self.kind in ("video", "mkv") else th_h
+        tr = QRectF(r.x() + 10, r.y() + 8, th_w, th_h)
+        if thumb is not None and not thumb.isNull():
+            clip = QPainterPath(); clip.addRoundedRect(tr, 9, 9)
+            p.setClipPath(clip)
+            sc = thumb.scaled(int(tr.width() * 2), int(tr.height() * 2),
+                              Qt.AspectRatioMode.KeepAspectRatioByExpanding, Qt.TransformationMode.SmoothTransformation)
+            sx = (sc.width() - tr.width() * 2) / 2; sy = (sc.height() - tr.height() * 2) / 2
+            p.drawPixmap(tr, sc, QRectF(sx, sy, tr.width() * 2, tr.height() * 2))
+            p.setClipping(False)
+            if info and info.get("duration"):                       # štítek s délkou
+                f = QFont(lst.font()); f.setPixelSize(10); f.setBold(True); p.setFont(f)
+                txt = fmt_dur(info["duration"]); w = QFontMetricsF(f).horizontalAdvance(txt) + 10
+                br = QRectF(tr.right() - w - 4, tr.bottom() - 18, w, 14)
+                p.setPen(Qt.PenStyle.NoPen); p.setBrush(QColor(0, 0, 0, 170)); p.drawRoundedRect(br, 6, 6)
+                p.setPen(QColor("#ffffff")); p.drawText(br, int(Qt.AlignmentFlag.AlignCenter), txt)
+        else:
+            sz = min(tr.width(), tr.height())
+            paint_tile(p, KIND_TILE.get(self.kind, 0), tr.x() + (tr.width() - sz) / 2, tr.y(), sz, radius=10)
+        # texty
+        x = tr.right() + 16
+        w = r.right() - x - 14
+        title = index.data(Qt.ItemDataRole.DisplayRole) or Path(path).name
+        fb = index.data(Qt.ItemDataRole.ForegroundRole)
+        col = fb.color() if fb is not None and hasattr(fb, "color") and fb.style() != Qt.BrushStyle.NoBrush else None
+        f = QFont(lst.font()); f.setPixelSize(14); f.setBold(True); p.setFont(f)
+        p.setPen(col if col is not None else QColor(C["accent_text"] if sel else C["text"]))
+        fm = QFontMetricsF(f)
+        p.drawText(QRectF(x, r.y() + 12, w, 22), int(Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft),
+                   fm.elidedText(title, Qt.TextElideMode.ElideMiddle, w))
+        meta = media_meta_line(info, self.kind) if info else ("Načítám informace…" if self.kind in ("video", "audio", "mkv") else "")
+        if not meta and path:
+            meta = str(Path(path).parent)
+        f2 = QFont(lst.font()); f2.setPixelSize(12); p.setFont(f2)
+        p.setPen(QColor(C["muted"]))
+        fm2 = QFontMetricsF(f2)
+        p.drawText(QRectF(x, r.y() + 36, w, 20), int(Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft),
+                   fm2.elidedText(meta, Qt.TextElideMode.ElideRight, w))
+        p.restore()
+
+
+def use_cards(lst, kind):
+    """Přepne QListWidget na zobrazení karet (bez QSS rámečků položek)."""
+    lst.setItemDelegate(FileCardDelegate(lst, kind))
+    lst.setMouseTracking(True)
+    lst.setVerticalScrollMode(QAbstractItemView.ScrollMode.ScrollPerPixel)
+    lst.setProperty("cards", True)
+
+
+def load_speed_stats():
+    try: return json.loads((_config_dir() / "encode_speed.json").read_text(encoding="utf-8"))
+    except Exception: return {}
+
+def record_speed(key, x):
+    """Zapamatuje rychlost kódování (násobek reálného času) – klouzavý průměr."""
+    d = load_speed_stats()
+    d[key] = round(0.6 * d[key] + 0.4 * x, 3) if key in d else round(x, 3)
+    try: (_config_dir() / "encode_speed.json").write_text(json.dumps(d), encoding="utf-8")
+    except Exception: pass
+
+def estimate_video(info, st):
+    """Orientační odhad velikosti výstupu (bajty) pro jeden soubor. None = nelze odhadnout."""
+    dur = info.get("duration")
+    if not dur: return None
+    src_h = info.get("h") or 1080
+    res_h = {"4K": 2160, "1080": 1080, "720p": 720, "480p": 480}
+    out_h = src_h
+    for k, v in res_h.items():
+        if st.get("resolution", "").startswith(k) or (k == "1080" and st.get("resolution", "").startswith("1080p")):
+            out_h = min(v, src_h)
+    pix = (out_h / src_h) ** 2
+    if st.get("bitrate", 0) > 0:
+        v = st["bitrate"] * 1000.0
+    else:
+        base = info.get("vbr") or 4_000_000.0
+        factor = 0.55 * 2 ** ((23 - st.get("crf", 23)) / 6.0)
+        c = st.get("codec", "h264")
+        if c == "h265": factor *= 0.65
+        elif c in ("xvid", "divx"): factor *= 1.4
+        if info.get("vcodec") in ("hevc", "av1", "vp9") and c == "h264": factor *= 1.5
+        if info.get("vcodec") == "h264" and c == "h265": factor *= 1.15
+        v = min(base * factor * pix, base * 1.3 * pix)
+        v = max(v, 150_000.0)
+    mode = st.get("audio_mode", "")
+    if mode == "strip": a = 0.0
+    elif mode == "copy": a = (info.get("abr") or 160_000.0) * max(1, info.get("atracks", 1))
+    else:
+        try: a = float(re.sub(r"\D", "", st.get("audio_br", "192k")) or 192) * 1000
+        except ValueError: a = 192_000.0
+    return (v + a) / 8.0 * dur
+
+
 class DropList(QListWidget):
     """QListWidget s podporou drag & drop."""
     files_dropped = pyqtSignal(list)
 
-    def __init__(self, exts=None):
+    def __init__(self, exts=None, kind="video"):
         super().__init__()
         self.exts = exts or set()
+        self.kind = kind
+        self.infos = {}
+        self._workers = []
+        use_cards(self, kind)
         self.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
         # POZOR: setDragDropMode(NoDragDrop) vypíná přijímání dropů, proto až PO něm
         self.setDragDropMode(QAbstractItemView.DragDropMode.NoDragDrop)
@@ -1210,6 +1481,27 @@ class DropList(QListWidget):
     def dropEvent(self, e):
         self.ingest(expand_paths([u.toLocalFile() for u in e.mimeData().urls()]))
         e.acceptProposedAction()
+
+    info_ready = pyqtSignal(str)
+
+    def request_info(self, paths):
+        """Na pozadí načte informace a miniatury; karty se překreslí samy."""
+        todo = [p for p in paths if p not in self.infos]
+        if not todo: return
+        w = MediaInfoWorker(todo, self.kind)
+        w.info_ready.connect(self._on_info)
+        w.finished.connect(lambda w=w: self._workers.remove(w) if w in self._workers else None)
+        self._workers.append(w); w.start()
+
+    def _on_info(self, path, info, thumb):
+        self.infos[path] = info
+        pix = QPixmap(thumb) if thumb else None
+        for i in range(self.count()):
+            it = self.item(i)
+            if it.toolTip() == path:
+                it.setData(INFO_ROLE, {"info": info, "pix": pix}); break
+        self.viewport().update()
+        self.info_ready.emit(path)
 
     def ingest(self, paths):
         """Vyfiltruje podle přípon a vyšle files_dropped."""
@@ -1319,7 +1611,7 @@ def page_header(title, subtitle=""):
     w = QWidget()
     w.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Fixed)
     row = QHBoxLayout(w)
-    row.setContentsMargins(28, 22, 28, 10)
+    row.setContentsMargins(36, 26, 36, 14)
     row.setSpacing(16)
     if idx is not None:
         ic = QLabel()
@@ -1760,20 +2052,20 @@ class VideoPage(QWidget):
 
         content = QWidget()
         cl = QVBoxLayout(content)
-        cl.setContentsMargins(20, 2, 20, 16)
+        cl.setContentsMargins(32, 4, 32, 28)
         cl.setSpacing(0)
 
         # Splitter – levý panel (soubory) + pravý panel (nastavení)
         splitter = QSplitter(Qt.Orientation.Horizontal)
-        splitter.setHandleWidth(6)
+        splitter.setHandleWidth(14)
 
         left_w = QWidget()
         left = QVBoxLayout(left_w)
-        left.setContentsMargins(8, 8, 4, 8)
-        left.setSpacing(8)
+        left.setContentsMargins(8, 10, 12, 8)
+        left.setSpacing(14)
 
         # Drop list
-        self.file_list = DropList(VIDEO_EXTS)
+        self.file_list = DropList(VIDEO_EXTS, 'video')
         self.file_list.setMinimumHeight(200)
         self.file_list.files_dropped.connect(self._add_files)
         self.file_list.setToolTip("Přetáhni video soubory sem")
@@ -1808,6 +2100,11 @@ class VideoPage(QWidget):
         left.addWidget(self.prog)
         left.addWidget(self.prog_lbl)
 
+        # Odhad velikosti výstupu
+        self.est_lbl = QLabel(""); self.est_lbl.setObjectName("badge")
+        self.est_lbl.setWordWrap(True); self.est_lbl.setVisible(False)
+        left.addWidget(self.est_lbl)
+
         # Buttons
         btn_row = QHBoxLayout()
         self.btn_start = QPushButton("▶  Spustit konverzi")
@@ -1828,7 +2125,7 @@ class VideoPage(QWidget):
 
         # Pravý panel – nastavení
         right = QVBoxLayout()
-        right.setSpacing(8)
+        right.setSpacing(14)
         right.setAlignment(Qt.AlignmentFlag.AlignTop)
 
         # ── Profily ──────────────────────────────────────────────────────────
@@ -1859,8 +2156,8 @@ class VideoPage(QWidget):
         # ── Nastavení ────────────────────────────────────────────────────────
         grp = QGroupBox("Nastavení konverze")
         gl = QGridLayout(grp)
-        gl.setSpacing(10)
-        gl.setContentsMargins(10, 14, 10, 10)
+        gl.setSpacing(12)
+        gl.setContentsMargins(6, 4, 6, 6)
 
         gl.setColumnStretch(1, 1)
         gl.setColumnMinimumWidth(0, 130)
@@ -2152,6 +2449,41 @@ class VideoPage(QWidget):
         cl.addWidget(splitter)
         lay.addWidget(content)
 
+        for w_ in (self.combo_codec, self.combo_gpu, self.combo_res, self.combo_audio_mode, self.combo_audio_br):
+            w_.currentIndexChanged.connect(lambda *_: self._update_estimate())
+        for w_ in (self.spin_br, self.spin_crf):
+            w_.valueChanged.connect(lambda *_: self._update_estimate())
+        self.file_list.info_ready.connect(lambda _p: self._update_estimate())
+
+    # ── Odhad velikosti a času ───────────────────────────────────────────────
+    def _est_settings(self):
+        return {"codec": self.combo_codec.currentText(), "resolution": self.combo_res.currentText(),
+                "bitrate": self.spin_br.value(), "crf": self.spin_crf.value(),
+                "audio_mode": self.combo_audio_mode.currentText().split(" – ")[0],
+                "audio_br": self.combo_audio_br.currentText()}
+
+    def _speed_key(self):
+        return f"{self.combo_codec.currentText()}-{self.combo_gpu.currentData() or 'cpu'}"
+
+    def _update_estimate(self):
+        if not hasattr(self, "est_lbl"): return
+        infos = [self.file_list.infos.get(p) for p in self.files]
+        known = [i for i in infos if i and i.get("duration")]
+        if not self.files or not known:
+            self.est_lbl.setVisible(False); return
+        st = self._est_settings()
+        tot_src = sum(i.get("size") or 0 for i in known)
+        tot_out = sum(estimate_video(i, st) or 0 for i in known)
+        dur = sum(i["duration"] for i in known)
+        txt = f"Odhad výstupu ≈ {fmt_size(tot_out)}"
+        if tot_src: txt += f"  (zdroj {fmt_size(tot_src)}, {100*(tot_out-tot_src)/tot_src:+.0f} %)"
+        spd = load_speed_stats().get(self._speed_key())
+        txt += f"  ·  délka {fmt_dur(dur)}"
+        if spd: txt += f"  ·  čas ≈ {fmt_dur(dur/spd)}"
+        else:   txt += "  ·  čas se odhadne po prvním převodu"
+        if len(known) < len(self.files): txt += "  ·  (zatím nenačteno všechno)"
+        self.est_lbl.setText(txt + "   (orientačně, ±30 %)"); self.est_lbl.setVisible(True)
+
     def _refresh_profile_combo(self):
         """Naplní combo vestavěnými + vlastními profily."""
         self.combo_profile.blockSignals(True)
@@ -2240,11 +2572,13 @@ class VideoPage(QWidget):
         for p in paths:
             if p not in existing:
                 self.files.append(p)
-                item = QListWidgetItem(f"🎬 {Path(p).name}")
+                item = QListWidgetItem(Path(p).name)
                 item.setToolTip(p)
                 self.file_list.addItem(item)
         self.count_lbl.setText(f"{len(self.files)} souborů")
         self.hint_lbl.setVisible(len(self.files) == 0)
+        self.file_list.request_info(paths)
+        self._update_estimate()
 
     def _browse(self):
         paths, _ = _pick_open_files(self, "Vybrat video soubory", "",
@@ -2294,6 +2628,7 @@ class VideoPage(QWidget):
             "hdr_sdr":    self.chk_hdr_sdr.isChecked(),
             "out_dir":    self._get_outdir(),
         }
+        self._file_t0 = time.time()
         self.worker = VideoWorker(self.files, settings, FFMPEG)
         self.worker.progress.connect(lambda p,fps,eta: (
             self.prog.setValue(int(p)),
@@ -2308,6 +2643,13 @@ class VideoPage(QWidget):
         if self.worker: self.worker.stop()
 
     def _on_file_done(self, i, ok, msg):
+        now = time.time()
+        t0 = getattr(self, "_file_t0", None)
+        if ok and t0 and i < len(self.files):
+            d = (self.file_list.infos.get(self.files[i]) or {}).get("duration")
+            if d and now - t0 > 3:
+                record_speed(self._speed_key(), d / (now - t0))
+        self._file_t0 = now
         item = self.file_list.item(i)
         if item:
             item.setForeground(QColor(C['success'] if ok else C['error']))
@@ -2437,8 +2779,10 @@ class AudioWorker(QThread):
     file_done = pyqtSignal(str, bool)
     all_done  = pyqtSignal(int, int)
 
-    def __init__(self, files, out_dir, fmt, bitrate, sr, ch, ffmpeg, vbr=False, vbr_q=4):
+    def __init__(self, files, out_dir, fmt, bitrate, sr, ch, ffmpeg, vbr=False, vbr_q=4,
+                 rel_root=None, overwrite=True, copy_other=False):
         super().__init__()
+        self.rel_root=rel_root; self.overwrite=overwrite; self.copy_other=copy_other
         self.files=files; self.out_dir=out_dir; self.fmt=fmt
         self.bitrate=bitrate; self.sr=sr; self.ch=ch
         self.ffmpeg=ffmpeg; self._cancel=False
@@ -2453,8 +2797,13 @@ class AudioWorker(QThread):
             if self._cancel: break
             self.progress.emit(i+1, total)
             out_dir = self.out_dir or str(Path(src).parent)
+            if self.rel_root:      # celá složka: zachovat strukturu podsložek
+                rel = Path(src).relative_to(self.rel_root)
+                out_dir = str(Path(out_dir) / rel.parent)
             os.makedirs(out_dir, exist_ok=True)
             dst = os.path.join(out_dir, Path(src).stem + ext)
+            if self.rel_root and os.path.exists(dst) and not self.overwrite and os.path.abspath(dst) != os.path.abspath(src):
+                ok += 1; self.file_done.emit(Path(src).name, True); continue
             if os.path.abspath(dst) == os.path.abspath(src):
                 # Stejný formát do stejné složky (např. MP3→MP3): ffmpeg nesmí zapisovat
                 # do vstupního souboru, a originál nechceme přepsat → přípona _converted
@@ -2519,6 +2868,13 @@ class AudioWorker(QThread):
             except Exception as ex:
                 failed+=1; self.errors.append(f"{Path(src).name}: {ex}")
                 self.file_done.emit(Path(src).name, False)
+        if self.rel_root and self.copy_other and not self._cancel and self.out_dir \
+                and os.path.abspath(self.out_dir) != os.path.abspath(self.rel_root):
+            for f in Path(self.rel_root).rglob("*"):         # obálky, playlisty, texty…
+                if f.is_file() and f.suffix.lower() not in AUDIO_EXTS:
+                    d2 = Path(self.out_dir) / f.relative_to(self.rel_root)
+                    d2.parent.mkdir(parents=True, exist_ok=True)
+                    if self.overwrite or not d2.exists(): shutil.copy2(f, d2)
         self.all_done.emit(ok, failed)
 
 
@@ -3158,7 +3514,7 @@ class SubtitleBurnPage(ThreadSafeUI):
         cl.setSpacing(0)
 
         splitter = QSplitter(Qt.Orientation.Horizontal)
-        splitter.setHandleWidth(6)
+        splitter.setHandleWidth(14)
 
         left_sw = QWidget()
         cl_left = QVBoxLayout(left_sw)
@@ -3258,7 +3614,7 @@ class SubtitleBurnPage(ThreadSafeUI):
 
         # ── PRAVÝ PANEL – nastavení stylu ───────────────────────────────────
         right = QVBoxLayout()
-        right.setSpacing(8)
+        right.setSpacing(14)
         right.setAlignment(Qt.AlignmentFlag.AlignTop)
 
         # Náhled titulků na snímku 720p / 1080p / 4K
@@ -4494,24 +4850,47 @@ class AudioPage(QWidget):
         super().__init__()
         self.files=[]; self.worker=None
         self._setup()
+        self._init_mode()
 
     def _setup(self):
         lay = QVBoxLayout(self); lay.setContentsMargins(0,0,0,0); lay.setSpacing(0)
-        lay.addWidget(page_header("🎵 Audio Konverze", "Hromadná konverze  •  MP3 / FLAC / WAV / OGG / AAC / M4A / OPUS"))
+        lay.addWidget(page_header("🎵 Audio Konverze", "Soubory i celé složky  •  MP3 / FLAC / WAV / OGG / AAC / M4A / OPUS  •  profily"))
 
         content=QWidget(); cl=QVBoxLayout(content)
-        cl.setContentsMargins(8,8,8,8); cl.setSpacing(0)
+        cl.setContentsMargins(24,6,24,22); cl.setSpacing(0)
 
         left=QVBoxLayout(); left.setSpacing(8)
-        self.file_list=DropList(AUDIO_EXTS)
+        self.file_list=DropList(AUDIO_EXTS, 'audio')
         self.file_list.setMinimumHeight(220)
         self.file_list.files_dropped.connect(self._add_files)
 
+        # Režim: jednotlivé soubory × celá složka (nahrazuje dřívější MP3 Batch)
+        mrow=QHBoxLayout(); mrow.setSpacing(8)
+        self.btn_mode_files=QPushButton("🎵  Soubory"); self.btn_mode_dir=QPushButton("📁  Celá složka")
+        for i_,b_ in enumerate((self.btn_mode_files,self.btn_mode_dir)):
+            b_.setCheckable(True); b_.clicked.connect(lambda _c,i=i_: self._set_mode(i)); mrow.addWidget(b_)
+        mrow.addStretch(); left.addLayout(mrow)
+        self.dir_box=QGroupBox("Zdrojová složka")
+        db=QGridLayout(self.dir_box); db.setHorizontalSpacing(10); db.setVerticalSpacing(10)
+        self.src_dir_edit=QLineEdit(); self.src_dir_edit.setPlaceholderText("Složka s hudbou (včetně podsložek)…")
+        self.src_dir_edit.editingFinished.connect(lambda: self._scan_dir(self.src_dir_edit.text().strip()))
+        bsrc=QPushButton("📂 Procházet…"); bsrc.clicked.connect(self._pick_src_dir)
+        self.combo_only=QComboBox(); self.combo_only.addItems(["Všechny audio soubory","Jen MP3"])
+        self.combo_only.currentIndexChanged.connect(lambda _i: self._scan_dir(self.src_dir_edit.text().strip()))
+        self.chk_ow=QCheckBox("Přepsat existující"); self.chk_ow.setChecked(True)
+        self.chk_cp=QCheckBox("Kopírovat ostatní soubory (obálky, playlisty…)"); self.chk_cp.setChecked(True)
+        db.addWidget(self.src_dir_edit,0,0); db.addWidget(bsrc,0,1)
+        db.addWidget(self.combo_only,1,0,1,2); db.addWidget(self.chk_ow,2,0,1,2); db.addWidget(self.chk_cp,3,0,1,2)
+        db.setColumnStretch(0,1)
+        left.addWidget(self.dir_box)
+        self.dir_hint=QLabel("Cílová složka se volí níže. Struktura podsložek se zachová."); self.dir_hint.setObjectName("muted")
+        left.addWidget(self.dir_hint)
         fb=QHBoxLayout()
         ba=QPushButton("➕ Přidat soubory"); ba.clicked.connect(self._browse_files)
         bd=QPushButton("📂 Složka"); bd.clicked.connect(self._browse_dir)
         bc=QPushButton("🗑 Vymazat"); bc.clicked.connect(self._clear)
         self.count_lbl=QLabel("0 souborů"); self.count_lbl.setObjectName("muted")
+        self._file_btns=[ba,bd]
         for w in [ba,bd,bc]: fb.addWidget(w)
         fb.addStretch(); fb.addWidget(self.count_lbl)
         left.addLayout(fb); left.addWidget(self.file_list)
@@ -4639,7 +5018,7 @@ class AudioPage(QWidget):
         rw_a_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         rw_a_scroll.setStyleSheet("QScrollArea { border: none; background: transparent; }")
         spl_a=QSplitter(Qt.Orientation.Horizontal)
-        spl_a.setHandleWidth(6)
+        spl_a.setHandleWidth(14)
         spl_a.addWidget(lw_a); spl_a.addWidget(rw_a_scroll)
         spl_a.setStretchFactor(0,3); spl_a.setStretchFactor(1,2)
         spl_a.setSizes([700,380])
@@ -4733,9 +5112,14 @@ class AudioPage(QWidget):
         for p in paths:
             if p not in existing:
                 self.files.append(p)
-                item=QListWidgetItem(f"🎵 {Path(p).name}"); item.setToolTip(p)
+                item=QListWidgetItem(Path(p).name); item.setToolTip(p)
                 self.file_list.addItem(item)
         self.count_lbl.setText(f"{len(self.files)} souborů")
+        self.file_list.request_info(paths)
+
+    def _init_mode(self):
+        self._dir_mode = False
+        self._set_mode(0)
 
     def _browse_files(self):
         p,_=_pick_open_files(self,"Audio soubory","",
@@ -4750,17 +5134,46 @@ class AudioPage(QWidget):
     def _clear(self):
         self.files.clear(); self.file_list.clear(); self.count_lbl.setText("0 souborů")
 
+    # ── režim „celá složka“ ──────────────────────────────────────────────────
+    def _set_mode(self, i):
+        self._dir_mode = bool(i)
+        self.btn_mode_files.setChecked(i == 0); self.btn_mode_dir.setChecked(i == 1)
+        self.dir_box.setVisible(i == 1); self.dir_hint.setVisible(i == 1)
+        for b in self._file_btns: b.setVisible(i == 0)
+        self.file_list.placeholder = ("Zvol zdrojovou složku – najdu v ní všechnu hudbu" if i
+                                      else "Přetáhni audio soubory sem nebo klikni na Přidat…")
+        self._clear()
+        if i == 1: self._scan_dir(self.src_dir_edit.text().strip())
+
+    def _pick_src_dir(self):
+        d=_pick_dir(self,"Zdrojová složka s hudbou")
+        if d: self.src_dir_edit.setText(d); self._scan_dir(d)
+
+    def _scan_dir(self, d):
+        self._clear()
+        if not d or not Path(d).is_dir(): return
+        exts = {".mp3"} if self.combo_only.currentIndex() == 1 else AUDIO_EXTS
+        found = sorted(str(f) for f in Path(d).rglob("*") if f.is_file() and f.suffix.lower() in exts)
+        self._add_files(found)
+
     def _start(self):
+        dir_mode = getattr(self, "_dir_mode", False)
         if not self.files:
             QMessageBox.warning(self,"Žádné soubory","Nejprve přidej audio soubory."); return
         if not FFMPEG:
             QMessageBox.critical(self,"ffmpeg chybí","ffmpeg nebyl nalezen v PATH."); return
+        rel_root = None
+        if dir_mode:
+            rel_root = self.src_dir_edit.text().strip()
+            if not self._get_outdir():
+                QMessageBox.warning(self,"Cílová složka","V režimu celé složky zvol níže cílovou složku (aby se nepřepsal originál)."); return
         self.prog.setValue(0); self.btn_start.setEnabled(False); self.btn_cancel.setEnabled(True)
         ch=2 if self.combo_ch.currentText()=="Stereo" else 1
         self.worker=AudioWorker(
             self.files, self._get_outdir(), self.combo_fmt.currentText(),
             self.combo_br.currentText(), self.combo_sr.currentText(), ch, FFMPEG,
-            vbr=self.chk_vbr.isChecked(), vbr_q=self.spin_vbr_q.value()
+            vbr=self.chk_vbr.isChecked(), vbr_q=self.spin_vbr_q.value(),
+            rel_root=rel_root, overwrite=self.chk_ow.isChecked(), copy_other=self.chk_cp.isChecked()
         )
         self.worker.progress.connect(lambda d,t: (self.prog.setMaximum(t), self.prog.setValue(d),
             self.prog_lbl.setText(f"{d}/{t}")))
@@ -4827,147 +5240,6 @@ class AudioPage(QWidget):
 #  MODUL 3 – MP3 BATCH 128kbps
 # ══════════════════════════════════════════════════════════════════════════════
 
-class Mp3BatchWorker(QThread):
-    log      = pyqtSignal(str)
-    progress = pyqtSignal(int, int)
-    finished = pyqtSignal(bool, str)
-
-    def __init__(self, src_dir, dst_dir, bitrate, overwrite, copy_other, ffmpeg):
-        super().__init__()
-        self.src_dir=src_dir; self.dst_dir=dst_dir; self.bitrate=bitrate
-        self.overwrite=overwrite; self.copy_other=copy_other; self.ffmpeg=ffmpeg
-        self._cancel=False
-
-    def cancel(self): self._cancel=True
-
-    def run(self):
-        mp3s=sorted([f for f in self.src_dir.rglob("*") if f.is_file() and f.suffix.lower()==".mp3"])
-        total=len(mp3s)
-        if total==0: self.finished.emit(False,"Nenalezeny žádné MP3."); return
-        self.log.emit(f"Nalezeno {total} MP3 souborů.")
-        errors=0
-        for idx,src in enumerate(mp3s,1):
-            if self._cancel: self.finished.emit(False,"Zrušeno."); return
-            rel=src.relative_to(self.src_dir)
-            dst=self.dst_dir/rel; dst.parent.mkdir(parents=True,exist_ok=True)
-            if dst.exists() and not self.overwrite:
-                self.log.emit(f"[PŘESKOČENO] {rel}")
-                self.progress.emit(idx,total); continue
-            self.log.emit(f"[{idx}/{total}] {rel}")
-            tmp=dst.with_suffix(".tmp.mp3")
-            cmd=[self.ffmpeg,"-y","-i",str(src),"-codec:a","libmp3lame",
-                 "-b:a",f"{self.bitrate}k","-map_metadata","0",
-                 "-id3v2_version","3","-write_id3v1","1",str(tmp)]
-            r=subprocess.run(cmd,stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True)
-            if r.returncode!=0:
-                self.log.emit(f"  ✗ CHYBA")
-                if tmp.exists(): tmp.unlink()
-                errors+=1
-            else:
-                tmp.replace(dst); self.log.emit(f"  ✓ OK")
-            self.progress.emit(idx,total)
-        if self.copy_other:
-            self.log.emit("\nKopíruji ostatní soubory…")
-            for f in self.src_dir.rglob("*"):
-                if f.is_file() and f.suffix.lower()!=".mp3":
-                    rel=f.relative_to(self.src_dir); dst2=self.dst_dir/rel
-                    dst2.parent.mkdir(parents=True,exist_ok=True)
-                    if not dst2.exists() or self.overwrite:
-                        shutil.copy2(f,dst2); self.log.emit(f"  [COPY] {rel}")
-        msg=f"Hotovo! {total-errors}/{total} konvertováno"
-        if errors: msg+=f"  |  Chyby: {errors}"
-        self.finished.emit(errors==0, msg)
-
-
-class Mp3BatchPage(QWidget):
-    def __init__(self):
-        super().__init__()
-        self.worker=None; self._setup()
-
-    def _setup(self):
-        lay=QVBoxLayout(self); lay.setContentsMargins(0,0,0,0); lay.setSpacing(0)
-        lay.addWidget(page_header("📦 MP3 Batch Konverze","Překonvertuj celou složku MP3 na nižší bitrate se zachováním ID3 tagů"))
-
-        content=QWidget(); cl=QVBoxLayout(content)
-        cl.setContentsMargins(20,16,20,16); cl.setSpacing(12)
-
-        grp_dirs=QGroupBox("Složky"); gd=QVBoxLayout(grp_dirs)
-
-        sr=QHBoxLayout()
-        self.src_edit=QLineEdit(); self.src_edit.setPlaceholderText("Zdrojová složka s MP3…")
-        btn_src=QPushButton("📂 Procházet…"); btn_src.clicked.connect(self._pick_src)
-        sr.addWidget(self.src_edit); sr.addWidget(btn_src)
-        gd.addWidget(QLabel("Zdrojová složka:")); gd.addLayout(sr)
-
-        dr=QHBoxLayout()
-        self.dst_edit=QLineEdit(); self.dst_edit.setPlaceholderText("Cílová složka…")
-        btn_dst=QPushButton("📂 Procházet…"); btn_dst.clicked.connect(self._pick_dst)
-        dr.addWidget(self.dst_edit); dr.addWidget(btn_dst)
-        gd.addWidget(QLabel("Cílová složka:")); gd.addLayout(dr)
-        cl.addWidget(grp_dirs)
-
-        grp_opt=QGroupBox("Nastavení"); olay=QHBoxLayout(grp_opt)
-        olay.addWidget(QLabel("Bitrate (kbps):"))
-        self.spin_br=QSpinBox(); self.spin_br.setRange(32,320); self.spin_br.setValue(128); self.spin_br.setSingleStep(32)
-        olay.addWidget(self.spin_br); olay.addSpacing(16)
-        self.chk_ow=QCheckBox("Přepsat existující"); self.chk_ow.setChecked(True)
-        self.chk_cp=QCheckBox("Kopírovat ostatní soubory (cover, playlists…)"); self.chk_cp.setChecked(True)
-        olay.addWidget(self.chk_ow); olay.addSpacing(8); olay.addWidget(self.chk_cp); olay.addStretch()
-        cl.addWidget(grp_opt)
-
-        self.prog=QProgressBar(); self.prog.setValue(0)
-        self.status_lbl=QLabel("Připraveno."); self.status_lbl.setObjectName("muted")
-        cl.addWidget(self.prog); cl.addWidget(self.status_lbl)
-
-        self.log_box=QTextEdit(); self.log_box.setReadOnly(True)
-        cl.addWidget(self.log_box)
-
-        br=QHBoxLayout()
-        self.btn_start=QPushButton("▶  Spustit dávkovou konverzi"); self.btn_start.setObjectName("primary")
-        self.btn_start.clicked.connect(self._start)
-        self.btn_cancel=QPushButton("⏹ Zrušit"); self.btn_cancel.setObjectName("danger")
-        self.btn_cancel.setEnabled(False); self.btn_cancel.clicked.connect(self._cancel)
-        br.addWidget(self.btn_start,3); br.addWidget(self.btn_cancel,1)
-        cl.addLayout(br)
-
-        lay.addWidget(content)
-
-    def _pick_src(self):
-        d=_pick_dir(self,"Zdrojová složka")
-        if d: self.src_edit.setText(d)
-
-    def _pick_dst(self):
-        d=_pick_dir(self,"Cílová složka")
-        if d: self.dst_edit.setText(d)
-
-    def _start(self):
-        src=Path(self.src_edit.text().strip()); dst=Path(self.dst_edit.text().strip())
-        if not src.is_dir(): QMessageBox.warning(self,"Chyba","Zdrojová složka neexistuje."); return
-        if not dst.parent.exists() and str(dst): QMessageBox.warning(self,"Chyba","Cílová složka – nadřazená cesta neexistuje."); return
-        if src==dst: QMessageBox.warning(self,"Chyba","Složky musí být různé."); return
-        if not FFMPEG: QMessageBox.critical(self,"ffmpeg chybí","ffmpeg nebyl nalezen."); return
-        dst.mkdir(parents=True, exist_ok=True)
-        self.log_box.clear(); self.prog.setValue(0)
-        self.btn_start.setEnabled(False); self.btn_cancel.setEnabled(True)
-        self.worker=Mp3BatchWorker(src,dst,self.spin_br.value(),
-            self.chk_ow.isChecked(),self.chk_cp.isChecked(),FFMPEG)
-        self.worker.log.connect(self.log_box.append)
-        self.worker.progress.connect(lambda d2,t: (self.prog.setMaximum(t),self.prog.setValue(d2),
-            self.status_lbl.setText(f"Zpracováno: {d2}/{t}")))
-        self.worker.finished.connect(self._on_done)
-        self.worker.start()
-
-    def _cancel(self):
-        if self.worker: self.worker.cancel()
-        self.btn_cancel.setEnabled(False)
-
-    def _on_done(self, ok, msg):
-        self.btn_start.setEnabled(True); self.btn_cancel.setEnabled(False)
-        self.status_lbl.setText(msg)
-        self.log_box.append(f"\n{'✅' if ok else '⚠️'}  {msg}")
-        QMessageBox.information(self,"Výsledek",msg)
-
-
 # ══════════════════════════════════════════════════════════════════════════════
 #  MODUL 4 – MKV TITULKY
 # ══════════════════════════════════════════════════════════════════════════════
@@ -4987,8 +5259,11 @@ def get_subtitle_tracks(mkv_path):
         lang=tags.get("language",tags.get("LANGUAGE","und"))
         title=tags.get("title",tags.get("TITLE",""))
         image_based=codec in ("dvb_subtitle","hdmv_pgs_subtitle","dvdsub")
+        disp=s.get("disposition",{}) or {}
         tracks.append({"sub_index":sub_idx,"codec":codec,"language":lang,
-                        "title":title,"image_based":image_based})
+                        "title":title,"image_based":image_based,
+                        "default":bool(disp.get("default")),"forced":bool(disp.get("forced")),
+                        "sdh":bool(disp.get("hearing_impaired"))})
         sub_idx+=1
     return tracks
 
@@ -5007,12 +5282,13 @@ def extract_track(mkv_path, track, output_dir, log_fn=None):
             out2=out.with_suffix(".ass")
             cmd2=[FFMPEG,"-y","-i",str(mkv_path),"-map",f"0:s:{track['sub_index']}","-c:s","copy",str(out2)]
             r2=subprocess.run(cmd2,capture_output=True,text=True)
-            if r2.returncode==0: log(f"✔ ASS: {out2.name}"); return True
+            if r2.returncode==0: track["_out"]=str(out2); log(f"✔ ASS: {out2.name}"); return True
         log(f"✘ Chyba"); return False
     if not out.exists() or out.stat().st_size==0:
         try: out.unlink(missing_ok=True)
         except: pass
         log("⚠ Prázdný soubor"); return False
+    track["_out"]=str(out)
     log(f"✔ {out.name} ({out.stat().st_size//1024} kB)"); return True
 
 class MkvWorker(QThread):
@@ -5028,6 +5304,8 @@ class MkvWorker(QThread):
         self.done_sig.emit(ok,len(self.tasks))
 
 class MkvPage(ThreadSafeUI):
+    translate_requested = pyqtSignal(list)
+
     def __init__(self):
         super().__init__()
         self.mkv_files=[]; self.worker=None; self._setup()
@@ -5045,7 +5323,7 @@ class MkvPage(ThreadSafeUI):
         left_w=QWidget(); lv=QVBoxLayout(left_w); lv.setContentsMargins(0,0,0,0)
         lv.setSpacing(6)
         lv.addWidget(QLabel("MKV soubory:"))
-        self.mkv_list=DropList({".mkv"})
+        self.mkv_list=DropList({".mkv"}, "mkv")
         self.mkv_list.files_dropped.connect(self._add_mkvs)
         fb=QHBoxLayout()
         ba=QPushButton("➕ Přidat MKV"); ba.clicked.connect(self._browse)
@@ -5083,13 +5361,29 @@ class MkvPage(ThreadSafeUI):
         # Stopy
         right_w=QWidget(); rv=QVBoxLayout(right_w); rv.setContentsMargins(0,0,0,0); rv.setSpacing(6)
         rv.addWidget(QLabel("Titulkové stopy:"))
-        self.track_table=QTableWidget(0,4)
-        self.track_table.setHorizontalHeaderLabels(["#","Jazyk","Kodek","Titulek"])
+        self.track_table=QTableWidget(0,5)
+        self.track_table.setHorizontalHeaderLabels(["#","Jazyk","Kodek","Titulek","Příznaky"])
         self.track_table.horizontalHeader().setSectionResizeMode(3, QHeaderView.ResizeMode.Stretch)
         self.track_table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
-        rv.addWidget(self.track_table)
+        self.track_table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+        self.track_table.verticalHeader().setVisible(False)
+        self.track_table.itemSelectionChanged.connect(self._on_track_select)
+        rv.addWidget(self.track_table, 2)
+        rv.addWidget(QLabel("Náhled vybrané stopy (prvních pár minut):"))
+        self.preview_box=QTextEdit(); self.preview_box.setReadOnly(True); self.preview_box.setMinimumHeight(120)
+        self.preview_box.setPlaceholderText("Vyber stopu v tabulce – ukážu, co v ní je.")
+        rv.addWidget(self.preview_box, 1)
+        trow=QHBoxLayout(); trow.setSpacing(8)
+        self.btn_tr=QPushButton("🌍  Extrahovat a přeložit"); self.btn_tr.setToolTip("Vytáhne vybranou stopu do SRT a rovnou ji pošle na stránku Překlad")
+        self.btn_tr.clicked.connect(self._extract_and_translate)
+        self.btn_mux=QPushButton("➕  Přibalit titulky"); self.btn_mux.setToolTip("Vloží externí .srt/.ass do kopie MKV (originál zůstane)")
+        self.btn_mux.clicked.connect(self._mux_subs)
+        self.btn_strip=QPushButton("🗑  Odebrat stopy"); self.btn_strip.setToolTip("Vytvoří kopii MKV bez vybraných titulkových stop (bez překódování)")
+        self.btn_strip.clicked.connect(self._strip_tracks)
+        for b_ in (self.btn_tr,self.btn_mux,self.btn_strip): trow.addWidget(b_)
+        rv.addLayout(trow)
         top.addWidget(right_w)
-        top.setSizes([300,400])
+        top.setSizes([420,520])
         cl.addWidget(top)
 
         # Výstupní složka
@@ -5114,8 +5408,9 @@ class MkvPage(ThreadSafeUI):
         for p in paths:
             if p not in existing:
                 self.mkv_files.append(p)
-                item=QListWidgetItem(f"🎞 {Path(p).name}"); item.setToolTip(p)
+                item=QListWidgetItem(Path(p).name); item.setToolTip(p)
                 self.mkv_list.addItem(item)
+        self.mkv_list.request_info(paths)
 
     def _browse(self):
         p,_=_pick_open_files(self,"MKV soubory","","MKV (*.mkv *.MKV);;Vše (*)")
@@ -5236,10 +5531,117 @@ class MkvPage(ThreadSafeUI):
             self.track_table.setItem(i,1,QTableWidgetItem(t["language"]))
             self.track_table.setItem(i,2,QTableWidgetItem(t["codec"]))
             self.track_table.setItem(i,3,QTableWidgetItem(t["title"]))
+            flags=[n for n,k in (("výchozí","default"),("vynucené","forced"),("pro neslyšící","sdh")) if t.get(k)]
+            if t["image_based"]: flags.append("obrázkové")
+            self.track_table.setItem(i,4,QTableWidgetItem(", ".join(flags)))
             if t["image_based"]:
-                for c in range(4):
+                for c in range(5):
                     item=self.track_table.item(i,c)
                     if item: item.setForeground(QColor(C['muted']))
+
+    # ── Náhled stopy ─────────────────────────────────────────────────────────
+    def _cur_mkv(self):
+        r=self.mkv_list.currentRow()
+        return self.mkv_files[r] if 0<=r<len(self.mkv_files) else None
+
+    def _on_track_select(self):
+        mkv=self._cur_mkv()
+        rows=sorted({i.row() for i in self.track_table.selectedIndexes()})
+        if not mkv or not rows or not FFMPEG: self.preview_box.clear(); return
+        idx=rows[0]
+        self._prev_token=getattr(self,"_prev_token",0)+1; token=self._prev_token
+        self.preview_box.setPlainText("Načítám náhled…")
+        def job():
+            try:
+                r=subprocess.run([FFMPEG,"-v","error","-i",mkv,"-map",f"0:s:{idx}","-t","240","-f","srt","-"],
+                                 capture_output=True,text=True,timeout=40,encoding="utf-8",errors="replace")
+                lines=[]
+                for blk in re.split(r"\n\s*\n",r.stdout.strip()):
+                    p=blk.strip().splitlines()
+                    if len(p)>=3 and "-->" in p[1]:
+                        lines.append(p[1].split(" --> ")[0].split(",")[0]+"   "+" ".join(p[2:]))
+                    if len(lines)>=14: break
+                txt="\n".join(lines) or "(stopa je obrázková nebo v prvních minutách nic neobsahuje)"
+            except Exception as e:
+                txt=f"Náhled se nepodařilo načíst: {e}"
+            if token==self._prev_token: self._ui(self.preview_box.setPlainText,txt)
+        threading.Thread(target=job,daemon=True).start()
+
+    # ── Extrahovat a přeložit ────────────────────────────────────────────────
+    def _extract_and_translate(self):
+        tasks=self._collect_tasks(False)
+        if not tasks: QMessageBox.warning(self,"Nic","Vyber v tabulce titulkovou stopu."); return
+        out_dir=self._get_outdir()
+        self.log_box.clear(); self.btn_tr.setEnabled(False)
+        def job():
+            outs=[]
+            for mkv,t in tasks:
+                d=out_dir or str(Path(mkv).parent)
+                os.makedirs(d,exist_ok=True)
+                if extract_track(mkv,t,d,lambda m: self._ui(self.log_box.append,m)) and t.get("_out","").lower().endswith(".srt"):
+                    outs.append(t["_out"])
+                elif t.get("_out"): self._ui(self.log_box.append,"ℹ Stopa je ASS – k překladu je potřeba SRT, přeskočeno.")
+            self._ui(self.btn_tr.setEnabled,True)
+            if outs: self._ui(self.translate_requested.emit,outs)
+            else: self._ui(self.log_box.append,"Nic k překladu.")
+        threading.Thread(target=job,daemon=True).start()
+
+    # ── Přibalit externí titulky ─────────────────────────────────────────────
+    @staticmethod
+    def _guess_lang(name,default):
+        n=name.lower()
+        for pat,code in ((r"(?:^|[._\-\[( ])(cze|ces|cz|cs)\b","cze"),(r"(?:^|[._\-\[( ])(slo|slk|sk)\b","slo"),
+                         (r"(?:^|[._\-\[( ])(eng|en)\b","eng"),(r"(?:^|[._\-\[( ])(ger|deu|de)\b","ger"),
+                         (r"(?:^|[._\-\[( ])(fre|fra|fr)\b","fre"),(r"(?:^|[._\-\[( ])(pol|pl)\b","pol")):
+            if re.search(pat,n): return code
+        return default
+
+    def _mux_subs(self):
+        mkv=self._cur_mkv()
+        if not mkv: QMessageBox.warning(self,"Žádné MKV","Nejdřív vyber MKV v seznamu."); return
+        paths,_=_pick_open_files(self,"Titulky k přibalení",str(Path(mkv).parent),"Titulky (*.srt *.ass *.ssa *.vtt);;Vše (*)")
+        if not paths: return
+        lt=self.combo_lang.currentText()
+        default="und" if lt.startswith("Vše") else lt.split()[0]
+        n_exist=len(get_subtitle_tracks(mkv))
+        out=str(Path(self._get_outdir() or Path(mkv).parent)/(Path(mkv).stem+"_titulky.mkv"))
+        cmd=[FFMPEG,"-y","-i",mkv]
+        for p in paths: cmd+=["-i",p]
+        cmd+=["-map","0"]
+        for k in range(len(paths)): cmd+=["-map",f"{k+1}:0"]
+        cmd+=["-c","copy"]
+        for k,p in enumerate(paths):
+            cmd+=[f"-metadata:s:s:{n_exist+k}",f"language={self._guess_lang(Path(p).name,default)}",
+                  f"-metadata:s:s:{n_exist+k}",f"title={Path(p).stem}"]
+        cmd.append(out)
+        self._run_remux(cmd,out,f"Přibaluji {len(paths)} titulků")
+
+    # ── Odebrat stopy ────────────────────────────────────────────────────────
+    def _strip_tracks(self):
+        mkv=self._cur_mkv()
+        rows=sorted({i.row() for i in self.track_table.selectedIndexes()})
+        if not mkv or not rows: QMessageBox.warning(self,"Nic","Vyber v tabulce stopy, které se mají odebrat."); return
+        out=str(Path(self._get_outdir() or Path(mkv).parent)/(Path(mkv).stem+"_bez_titulku.mkv"))
+        cmd=[FFMPEG,"-y","-i",mkv,"-map","0"]
+        for r in rows: cmd+=["-map",f"-0:s:{r}"]
+        cmd+=["-c","copy",out]
+        self._run_remux(cmd,out,f"Odebírám {len(rows)} stop")
+
+    def _run_remux(self,cmd,out,what):
+        if not FFMPEG: QMessageBox.critical(self,"ffmpeg chybí","ffmpeg nebyl nalezen."); return
+        os.makedirs(os.path.dirname(out),exist_ok=True)
+        self.log_box.clear(); self.log_box.append(f"{what} → {Path(out).name}")
+        for b in (self.btn_mux,self.btn_strip): b.setEnabled(False)
+        def job():
+            try:
+                r=subprocess.run(cmd,capture_output=True,text=True,timeout=3600,encoding="utf-8",errors="replace")
+                ok=r.returncode==0 and os.path.exists(out)
+                err=(r.stderr or "").strip().splitlines()[-1] if not ok and r.stderr else ""
+            except Exception as e:
+                ok,err=False,str(e)
+            self._ui(self.log_box.append,("✅ Hotovo: "+out) if ok else ("❌ "+(err or "ffmpeg selhal")))
+            for b in (self.btn_mux,self.btn_strip): self._ui(b.setEnabled,True)
+        threading.Thread(target=job,daemon=True).start()
 
     def _collect_tasks(self, all_tracks=False):
         tasks=[]
@@ -5839,21 +6241,22 @@ class SubtitleTranslatePage(QWidget):
 
         content = QWidget()
         cl = QVBoxLayout(content)
-        cl.setContentsMargins(8,8,8,8); cl.setSpacing(0)
+        cl.setContentsMargins(24,6,24,22); cl.setSpacing(0)
 
         splitter = QSplitter(Qt.Orientation.Horizontal)
-        splitter.setHandleWidth(6)
+        splitter.setHandleWidth(14)
 
         # ── Levý panel – soubory ─────────────────────────────────────────────
         left_w = QWidget()
         left   = QVBoxLayout(left_w)
-        left.setContentsMargins(8,8,4,8); left.setSpacing(8)
+        left.setContentsMargins(8,10,12,8); left.setSpacing(14)
 
         # Seznam souborů
         lbl = QLabel("SRT soubory ke překladu:"); lbl.setObjectName("muted")
         left.addWidget(lbl)
 
         self.file_list = QListWidget()
+        use_cards(self.file_list, 'translate')
         self.file_list.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
         left.addWidget(self.file_list)
 
@@ -5902,7 +6305,7 @@ class SubtitleTranslatePage(QWidget):
         # ── Pravý panel – nastavení ──────────────────────────────────────────
         right_w = QWidget()
         right   = QVBoxLayout(right_w)
-        right.setContentsMargins(4,8,8,8); right.setSpacing(8)
+        right.setContentsMargins(12,10,8,8); right.setSpacing(14)
         right.setAlignment(Qt.AlignmentFlag.AlignTop)
 
         # Překladač
@@ -5929,6 +6332,12 @@ class SubtitleTranslatePage(QWidget):
                                   "Pomáhá k přirozenějšímu překladu. Pro DeepL se nepoužívá.")
         self.btn_test = QPushButton("🔌 Otestovat spojení")
         self.btn_test.clicked.connect(self._test_engine)
+        self.btn_prev = QPushButton("👁 Vyzkoušet na prvních titulcích")
+        self.btn_prev.setToolTip("Přeloží prvních 8 replik vybraného souboru, ať vidíš styl překladu dřív než celý film")
+        self.btn_prev.clicked.connect(self._preview_translate)
+        self.prev_box = QTextEdit(); self.prev_box.setReadOnly(True); self.prev_box.setFixedHeight(190)
+        self.prev_box.setPlaceholderText("Tady uvidíš původní repliky a jejich překlad.")
+        self.prev_box.setVisible(False)
         self.lbl_test = QLabel(""); self.lbl_test.setWordWrap(True); self.lbl_test.setObjectName("muted")
         self._eng_rows = {}
         def _row(r, name, w):
@@ -5944,12 +6353,14 @@ class SubtitleTranslatePage(QWidget):
         _row(7, "Poznámka:", self.edit_note)
         ge.addWidget(self.btn_test, 8, 0, 1, 2)
         ge.addWidget(self.lbl_test, 9, 0, 1, 2)
+        ge.addWidget(self.btn_prev, 10, 0, 1, 2)
+        ge.addWidget(self.prev_box, 11, 0, 1, 2)
         right.addWidget(grp_eng)
 
         # Jazyk zdroje
         grp_lang = QGroupBox("Jazyky překladu")
         gl = QGridLayout(grp_lang)
-        gl.setSpacing(8); gl.setContentsMargins(10,12,10,10)
+        gl.setSpacing(12); gl.setContentsMargins(6,4,6,6)
         gl.setColumnStretch(1,1); gl.setColumnMinimumWidth(0,100)
 
         self.combo_src = QComboBox()
@@ -6053,7 +6464,8 @@ class SubtitleTranslatePage(QWidget):
         self._engine_loaded = eng
         e = self._ts.get("engines", {}).get(eng, {})
         self.lbl_help.setText(TRANSLATE_HELP.get(eng, ""))
-        self.edit_key.setText(e.get("key", ""))
+        env_key = {"gemini": "GEMINI_API_KEY", "deepl": "DEEPL_API_KEY", "azure": "AZURE_TRANSLATOR_KEY"}.get(eng)
+        self.edit_key.setText(e.get("key", "") or (os.environ.get(env_key, "") if env_key else ""))
         self.edit_region.setText(e.get("region", ""))
         self.combo_model.blockSignals(True); self.combo_model.clear()
         if eng == "gemini":
@@ -6127,39 +6539,79 @@ class SubtitleTranslatePage(QWidget):
         self._test_thread.done.connect(self._on_test_done)
         self._test_thread.start()
 
+    def _preview_translate(self):
+        row = self.file_list.currentRow()
+        path = self.files[row] if 0 <= row < len(self.files) else (self.files[0] if self.files else None)
+        if not path:
+            QMessageBox.warning(self, "Žádný soubor", "Nejdřív přidej SRT soubor."); return
+        cfg = self._engine_cfg()
+        err = self._check_cfg(cfg)
+        if err: QMessageBox.warning(self, "Nastavení překladače", err); return
+        self._save_settings()
+        src = SubtitleTranslateWorker.LANGUAGES.get(self.combo_src.currentText(), "auto") if not self.combo_src.currentText().startswith("Auto") else "auto"
+        dst = SubtitleTranslateWorker.LANGUAGES.get(self.combo_dst.currentText(), "cs")
+        self.btn_prev.setEnabled(False); self.prev_box.setVisible(True); self.prev_box.setPlainText("Překládám…")
+        def job():
+            w = SubtitleTranslateWorker([], src, dst, "", "", cfg)
+            w.interval = 0; w.title = cfg.get("title") or _guess_title(path)
+            raw = open(path, encoding="utf-8-sig", errors="replace").read()
+            blocks = [b for b in w._parse_srt(raw) if re.search(r"\w", b[2])]
+            start = min(len(blocks) // 5, 40)               # přeskoč úvodní titulky/reklamu
+            sample = blocks[start:start + 8]
+            if not sample: raise TranslateFatal("V souboru nejsou žádné titulky.")
+            out = w._translate_batch([i + 1 for i in range(len(sample))], [b[2] for b in sample], [])
+            lines = []
+            for b, t in zip(sample, out):
+                lines.append("▸ " + b[2].replace("\n", " ") + "\n✔ " + _rewrap(t).replace("\n", " ") + "\n")
+            return "\n".join(lines)
+        self._prev_thread = _FnThread(job)
+        self._prev_thread.done.connect(self._on_preview_done)
+        self._prev_thread.start()
+
+    def _on_preview_done(self, ok, msg):
+        self.btn_prev.setEnabled(True)
+        self.prev_box.setPlainText(msg if ok else "❌ " + msg)
+
     def _on_test_done(self, ok, msg):
         self.btn_test.setEnabled(True)
         self.lbl_test.setText(("✅ Funguje: " if ok else "❌ ") + msg)
 
     # ── Soubory ──────────────────────────────────────────────────────────────
+    @staticmethod
+    def _srt_info(path):
+        """Rychlý rozbor SRT: počet titulků, čas posledního, velikost."""
+        try:
+            txt = open(path, encoding="utf-8-sig", errors="replace").read()
+            times = re.findall(r"-->\s*(\d+):(\d+):(\d+)", txt)
+            last = int(times[-1][0]) * 3600 + int(times[-1][1]) * 60 + int(times[-1][2]) if times else 0
+            return {"cues": len(times), "last": last, "size": os.path.getsize(path)}
+        except OSError:
+            return {}
+
+    def _append_file(self, p):
+        if p in self.files: return
+        self.files.append(p)
+        it = QListWidgetItem(Path(p).name); it.setToolTip(p)
+        it.setData(INFO_ROLE, {"info": self._srt_info(p), "pix": None})
+        self.file_list.addItem(it)
+
     def _add_files(self):
         paths, _ = _pick_open_files(
             self, "Vybrat SRT soubory", "",
             "Titulky (*.srt *.SRT);;Vše (*)")
-        for p in paths:
-            if p not in self.files:
-                self.files.append(p)
-                self.file_list.addItem(Path(p).name)
-                self.file_list.item(self.file_list.count()-1).setToolTip(p)
+        for p in paths: self._append_file(p)
         self.count_lbl.setText(f"{len(self.files)} souborů")
 
     def handle_drop(self, paths):
         for p in paths:
-            if p.lower().endswith(".srt") and p not in self.files:
-                self.files.append(p)
-                self.file_list.addItem(Path(p).name)
-                self.file_list.item(self.file_list.count()-1).setToolTip(p)
+            if p.lower().endswith(".srt"): self._append_file(p)
         self.count_lbl.setText(f"{len(self.files)} souborů")
 
     def _add_from_dir(self):
         d = _pick_dir(self, "Složka se SRT soubory")
         if not d: return
         srts = sorted(str(f) for f in Path(d).rglob("*.srt"))
-        for p in srts:
-            if p not in self.files:
-                self.files.append(p)
-                self.file_list.addItem(Path(p).name)
-                self.file_list.item(self.file_list.count()-1).setToolTip(p)
+        for p in srts: self._append_file(p)
         self.count_lbl.setText(f"{len(self.files)} souborů")
         if not srts:
             QMessageBox.information(self, "Prázdná složka",
@@ -6240,10 +6692,499 @@ class SubtitleTranslatePage(QWidget):
         self.btn_start.setEnabled(True)
         self.btn_stop.setEnabled(False)
         self.prog.setValue(self.prog.maximum())
-        msg = f"Hotovo: {ok} přeloženo, {fail} selhalo"
-        self.prog_lbl.setText(msg)
-        QMessageBox.information(self, "Překlad dokončen", msg)
+        if ok or fail:
+            QMessageBox.information(self, "Překlad dokončen",
+                f"Přeloženo souborů: {ok}" + (f"\nSelhalo: {fail} (podrobnosti v logu)" if fail else "") +
+                "\n\nPřeložené titulky jsou uložené vedle originálu.")
+        self.prog_lbl.setText(f"Hotovo: {ok} přeloženo, {fail} selhalo")
 
+
+
+# ══════════════════════════════════════════════════════════════════════════════
+#  MODUL 7 – OŘEZ A SPOJENÍ VIDEA
+# ══════════════════════════════════════════════════════════════════════════════
+
+def parse_time(txt):
+    """'90', '1:30', '1:02:03.5' → sekundy (nebo None)."""
+    txt = (txt or "").strip().replace(",", ".")
+    if not txt: return None
+    try:
+        parts = [float(x) for x in txt.split(":")]
+    except ValueError:
+        return None
+    if len(parts) > 3: return None
+    sec = 0.0
+    for p in parts: sec = sec * 60 + p
+    return sec
+
+def fmt_ts(sec):
+    sec = max(0.0, float(sec or 0))
+    h = int(sec // 3600); m = int(sec % 3600 // 60); s = sec % 60
+    return f"{h}:{m:02d}:{s:04.1f}"
+
+def invert_segments(segs, duration):
+    """Doplněk úseků v rozsahu 0..duration (pro režim „vystřihnout“)."""
+    out, pos = [], 0.0
+    for s, e in sorted(segs):
+        if s - pos > 0.05: out.append((pos, s))
+        pos = max(pos, e)
+    if duration - pos > 0.05: out.append((pos, duration))
+    return out
+
+def _concat_quote(p):
+    return p.replace("'", "'\\''")
+
+
+class FrameAtWorker(QThread):
+    done = pyqtSignal(int, str)
+    def __init__(self, req_id, path, t, out):
+        super().__init__(); self.req_id, self.path, self.t, self.out = req_id, path, t, out
+    def run(self):
+        try:
+            subprocess.run([FFMPEG, "-y", "-loglevel", "error", "-ss", f"{self.t:.3f}", "-i", self.path,
+                            "-frames:v", "1", "-vf", "scale=960:-2", "-q:v", "3", self.out],
+                           capture_output=True, timeout=30)
+        except Exception:
+            pass
+        self.done.emit(self.req_id, self.out if os.path.exists(self.out) else "")
+
+
+class FramePreview(QWidget):
+    """Náhled snímku 16:9 se zaoblenými rohy."""
+    def __init__(self):
+        super().__init__()
+        self.pix = None
+        self.text = "Vyber video"
+        self.setMinimumSize(420, 236)
+        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
+    def hasHeightForWidth(self): return True
+    def heightForWidth(self, w): return int(w * 9 / 16)
+    def sizeHint(self): return QSize(640, 360)
+    def set_pix(self, pix, text=""):
+        self.pix = pix; self.text = text; self.update()
+    def paintEvent(self, e):
+        p = QPainter(self); p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        w = self.width(); h = min(self.height(), int(w * 9 / 16)); w = int(h * 16 / 9)
+        r = QRectF((self.width() - w) / 2, 0, w, h)
+        clip = QPainterPath(); clip.addRoundedRect(r, 16, 16)
+        p.setClipPath(clip)
+        p.fillRect(r, QColor("#0b0d12"))
+        if self.pix is not None and not self.pix.isNull():
+            sc = self.pix.scaled(int(r.width()), int(r.height()), Qt.AspectRatioMode.KeepAspectRatio,
+                                 Qt.TransformationMode.SmoothTransformation)
+            p.drawPixmap(int(r.x() + (r.width() - sc.width()) / 2), int(r.y() + (r.height() - sc.height()) / 2), sc)
+        else:
+            p.setPen(QColor("#8a94a3")); f = QFont(self.font()); f.setPixelSize(15); p.setFont(f)
+            p.drawText(r, int(Qt.AlignmentFlag.AlignCenter), self.text)
+        p.setClipping(False)
+        p.setPen(QPen(QColor(C["border"]), 1)); p.setBrush(Qt.BrushStyle.NoBrush); p.drawRoundedRect(r, 16, 16)
+        p.end()
+
+
+class TrimJoinWorker(QThread):
+    progress = pyqtSignal(float)
+    log      = pyqtSignal(str)
+    done     = pyqtSignal(bool, str)          # ok, výstupní soubor / chyba
+
+    def __init__(self, task):
+        super().__init__()
+        self.task = task
+        self._stop = False
+        self._proc = None
+
+    def stop(self):
+        self._stop = True
+        try:
+            if self._proc: self._proc.terminate()
+        except Exception: pass
+
+    def _run(self, cmd, total, base=0.0, span=100.0):
+        """Spustí ffmpeg, průběh čte z -progress. Vrací (ok, poslední chybové řádky)."""
+        cmd = cmd[:1] + ["-nostdin", "-loglevel", "error", "-nostats", "-progress", "pipe:1"] + cmd[1:]
+        self._proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                      text=True, encoding="utf-8", errors="replace")
+        tail = []
+        for line in self._proc.stdout:
+            line = line.strip()
+            if line.startswith("out_time_us=") or line.startswith("out_time_ms="):
+                try:
+                    t = float(line.split("=")[1]) / 1_000_000.0
+                    if total > 0: self.progress.emit(min(99.0, base + span * t / total))
+                except ValueError: pass
+            elif "=" not in line and line:
+                tail.append(line); tail = tail[-6:]
+        rc = self._proc.wait()
+        return rc == 0, "\n".join(tail)
+
+    def run(self):
+        import tempfile
+        t = self.task
+        tmp = tempfile.mkdtemp(prefix="mf_trim_")
+        try:
+            if t["op"] == "trim": ok, msg = self._trim(t, tmp)
+            else:                 ok, msg = self._join(t, tmp)
+        except Exception as e:
+            ok, msg = False, str(e)
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+        if self._stop: ok, msg = False, "Zastaveno uživatelem"
+        if ok: self.progress.emit(100.0)
+        self.done.emit(ok, msg)
+
+    def _trim(self, t, tmp):
+        src, segs, out, mode = t["src"], t["segments"], t["out"], t["mode"]
+        total = sum(e - s for s, e in segs)
+        ext = Path(out).suffix.lower()
+        parts, done_len = [], 0.0
+        for i, (s, e) in enumerate(segs):
+            if self._stop: return False, "Zastaveno"
+            dst = out if len(segs) == 1 else os.path.join(tmp, f"part{i:03d}{ext}")
+            cmd = [FFMPEG, "-y", "-ss", f"{s:.3f}", "-i", src, "-t", f"{e - s:.3f}", "-map", "0:v:0", "-map", "0:a?"]
+            if ext == ".mkv": cmd += ["-map", "0:s?"]
+            if mode == "fast":
+                cmd += ["-c", "copy", "-avoid_negative_ts", "make_zero"]
+            else:
+                cmd += ["-c:v", "libx264", "-preset", "veryfast", "-crf", str(t.get("crf", 18)), "-pix_fmt", "yuv420p",
+                        "-c:a", "aac", "-b:a", "192k"]
+                if ext == ".mkv": cmd += ["-c:s", "copy"]
+            cmd.append(dst)
+            self.log.emit(f"✂ úsek {i+1}/{len(segs)}: {fmt_ts(s)} → {fmt_ts(e)}")
+            ok, err = self._run(cmd, e - s, 100.0 * done_len / total, 100.0 * (e - s) / total)
+            if not ok: return False, err or "ffmpeg selhal"
+            done_len += e - s; parts.append(dst)
+        if len(parts) > 1:
+            lst = os.path.join(tmp, "list.txt")
+            with open(lst, "w", encoding="utf-8") as f:
+                for p_ in parts: f.write(f"file '{_concat_quote(p_)}'\n")
+            self.log.emit("🔗 spojuji úseky")
+            ok, err = self._run([FFMPEG, "-y", "-f", "concat", "-safe", "0", "-i", lst, "-c", "copy", out], total)
+            if not ok: return False, err or "spojení úseků selhalo"
+        return True, out
+
+    def _join(self, t, tmp):
+        files, out, infos = t["files"], t["out"], t["infos"]
+        total = sum((i.get("duration") or 0) for i in infos) or 1.0
+        if t["copy"]:
+            lst = os.path.join(tmp, "list.txt")
+            with open(lst, "w", encoding="utf-8") as f:
+                for p_ in files: f.write(f"file '{_concat_quote(p_)}'\n")
+            self.log.emit("🔗 spojuji bez překódování")
+            ok, err = self._run([FFMPEG, "-y", "-f", "concat", "-safe", "0", "-i", lst, "-map", "0:v", "-map", "0:a?",
+                                 "-c", "copy", out], total)
+            return (ok, out if ok else (err or "spojení selhalo"))
+        first = infos[0]
+        W = (first.get("w") or 1920) // 2 * 2; H = (first.get("h") or 1080) // 2 * 2
+        fps = first.get("fps") or 30
+        audio = all(i.get("acodec") for i in infos)
+        cmd = [FFMPEG, "-y"]
+        for p_ in files: cmd += ["-i", p_]
+        fc = []
+        for i in range(len(files)):
+            fc.append(f"[{i}:v]scale={W}:{H}:force_original_aspect_ratio=decrease,"
+                      f"pad={W}:{H}:(ow-iw)/2:(oh-ih)/2,setsar=1,fps={fps:.3f},format=yuv420p[v{i}]")
+            if audio: fc.append(f"[{i}:a:0]aresample=48000,aformat=channel_layouts=stereo[a{i}]")
+        seq = "".join(f"[v{i}]" + (f"[a{i}]" if audio else "") for i in range(len(files)))
+        fc.append(f"{seq}concat=n={len(files)}:v=1:a={1 if audio else 0}[v]" + ("[a]" if audio else ""))
+        cmd += ["-filter_complex", ";".join(fc), "-map", "[v]"]
+        if audio: cmd += ["-map", "[a]", "-c:a", "aac", "-b:a", "192k"]
+        cmd += ["-c:v", "libx264", "-preset", "veryfast", "-crf", str(t.get("crf", 20)), out]
+        self.log.emit(f"🔗 klipy se liší – překódovávám na {W}×{H} @ {fps:.2f} fps" + ("" if audio else " (bez zvuku – některý klip nemá audio)"))
+        ok, err = self._run(cmd, total)
+        return (ok, out if ok else (err or "spojení selhalo"))
+
+
+class TrimJoinPage(QWidget):
+    def __init__(self):
+        super().__init__()
+        self.src = None; self.info = None; self.worker = None
+        self._req = 0; self._pending_t = 0.0; self._fw = []
+        self._setup()
+
+    # ── UI ────────────────────────────────────────────────────────────────────
+    def _setup(self):
+        lay = QVBoxLayout(self); lay.setContentsMargins(0, 0, 0, 0); lay.setSpacing(0)
+        lay.addWidget(page_header("✂ Ořez a spojení", "Vystřihni část videa nebo spoj klipy  •  bez ztráty kvality, když to jde"))
+        content = QWidget(); cl = QVBoxLayout(content); cl.setContentsMargins(32, 4, 32, 28); cl.setSpacing(14)
+        self.tabs = QTabWidget(); self.tabs.setDocumentMode(True)
+        self.tabs.addTab(self._build_trim(), "✂  Ořez")
+        self.tabs.addTab(self._build_join(), "🔗  Spojení")
+        self.tabs.setMinimumHeight(520)
+        cl.addWidget(self.tabs)
+        # společná spodní část
+        self.outdir_widget, self._get_outdir, self._set_outdir = make_outdir_row(self)
+        cl.addWidget(self.outdir_widget)
+        self.prog = QProgressBar(); self.prog.setValue(0); cl.addWidget(self.prog)
+        row = QHBoxLayout(); row.setSpacing(12)
+        self.btn_start = QPushButton("▶  Zpracovat"); self.btn_start.setObjectName("primary")
+        self.btn_start.clicked.connect(self._start)
+        self.btn_stop = QPushButton("⏹ Zastavit"); self.btn_stop.setObjectName("danger"); self.btn_stop.setEnabled(False)
+        self.btn_stop.clicked.connect(lambda: self.worker and self.worker.stop())
+        row.addWidget(self.btn_start, 3); row.addWidget(self.btn_stop, 1)
+        cl.addLayout(row)
+        self.log_box = QTextEdit(); self.log_box.setReadOnly(True); self.log_box.setFixedHeight(110)
+        cl.addWidget(self.log_box)
+        sa = QScrollArea(); sa.setWidgetResizable(True); sa.setWidget(content)
+        sa.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        sa.setFrameShape(QFrame.Shape.NoFrame)
+        lay.addWidget(sa, 1)
+
+    def _build_trim(self):
+        w = QWidget(); root = QHBoxLayout(w); root.setContentsMargins(0, 8, 0, 0); root.setSpacing(24)
+        left = QVBoxLayout(); left.setSpacing(12)
+        self.preview = FramePreview(); left.addWidget(self.preview)
+        self.slider = QSlider(Qt.Orientation.Horizontal); self.slider.setRange(0, 0)
+        self.slider.valueChanged.connect(self._on_slider)
+        left.addWidget(self.slider)
+        self.pos_lbl = QLabel("0:00:00.0 / 0:00:00.0"); self.pos_lbl.setObjectName("muted")
+        left.addWidget(self.pos_lbl)
+        # začátek / konec
+        grid = QGridLayout(); grid.setHorizontalSpacing(10); grid.setVerticalSpacing(10)
+        self.ed_start = QLineEdit("0:00:00.0"); self.ed_end = QLineEdit("0:00:00.0")
+        b1 = QPushButton("◀ Začátek sem"); b1.setToolTip("Nastaví začátek úseku na aktuální pozici posuvníku")
+        b1.clicked.connect(lambda: self.ed_start.setText(fmt_ts(self.slider.value() / 1000)))
+        b2 = QPushButton("Konec sem ▶"); b2.setToolTip("Nastaví konec úseku na aktuální pozici posuvníku")
+        b2.clicked.connect(lambda: self.ed_end.setText(fmt_ts(self.slider.value() / 1000)))
+        grid.addWidget(QLabel("Začátek"), 0, 0); grid.addWidget(self.ed_start, 0, 1); grid.addWidget(b1, 0, 2)
+        grid.addWidget(QLabel("Konec"), 1, 0); grid.addWidget(self.ed_end, 1, 1); grid.addWidget(b2, 1, 2)
+        grid.setColumnStretch(1, 1)
+        left.addLayout(grid)
+        left.addStretch()
+        root.addLayout(left, 3)
+
+        right = QVBoxLayout(); right.setSpacing(14)
+        g_src = QGroupBox("Zdroj"); sl = QVBoxLayout(g_src)
+        self.src_lbl = QLabel("Žádné video – přetáhni ho sem nebo klikni"); self.src_lbl.setWordWrap(True)
+        btn = QPushButton("📂 Vybrat video…"); btn.clicked.connect(self._browse_trim)
+        sl.addWidget(self.src_lbl); sl.addWidget(btn)
+        right.addWidget(g_src)
+
+        g_seg = QGroupBox("Úseky"); gl = QVBoxLayout(g_seg); gl.setSpacing(10)
+        self.tbl = QTableWidget(0, 3); self.tbl.setHorizontalHeaderLabels(["Začátek", "Konec", "Délka"])
+        self.tbl.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
+        self.tbl.verticalHeader().setVisible(False)
+        self.tbl.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
+        self.tbl.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+        self.tbl.setMinimumHeight(150)
+        gl.addWidget(self.tbl)
+        br = QHBoxLayout(); br.setSpacing(8)
+        ba = QPushButton("➕ Přidat úsek"); ba.clicked.connect(self._add_seg)
+        bd = QPushButton("🗑"); bd.setToolTip("Odebrat vybraný úsek"); bd.clicked.connect(self._del_seg)
+        br.addWidget(ba, 3); br.addWidget(bd, 1); gl.addLayout(br)
+        self.combo_keep = QComboBox()
+        self.combo_keep.addItems(["Zachovat označené úseky", "Vystřihnout označené úseky (např. reklamy)"])
+        gl.addWidget(self.combo_keep)
+        right.addWidget(g_seg)
+
+        g_mode = QGroupBox("Režim"); ml = QVBoxLayout(g_mode); ml.setSpacing(10)
+        self.combo_mode = QComboBox()
+        self.combo_mode.addItem("Rychle – bez překódování (bez ztráty, řez na klíčových snímcích)", "fast")
+        self.combo_mode.addItem("Přesně – překódovat (H.264, na snímek přesné)", "exact")
+        self.combo_mode.setToolTip("Rychlý režim je okamžitý a bez ztráty kvality, ale střih může být posunutý o pár sekund.\n"
+                                   "Přesný režim video překóduje, trvá déle.")
+        ml.addWidget(self.combo_mode)
+        right.addWidget(g_mode)
+        right.addStretch()
+        root.addLayout(right, 2)
+        return w
+
+    def _build_join(self):
+        w = QWidget(); root = QHBoxLayout(w); root.setContentsMargins(0, 8, 0, 0); root.setSpacing(24)
+        left = QVBoxLayout(); left.setSpacing(12)
+        self.join_list = DropList(VIDEO_EXTS, "video")
+        self.join_list.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
+        self.join_list.placeholder = "Přetáhni klipy sem – spojí se v tomto pořadí"
+        self.join_list.files_dropped.connect(self._add_join)
+        self.join_list.info_ready.connect(lambda _p: self._join_status())
+        self.join_list.setMinimumHeight(260)
+        left.addWidget(self.join_list, 1)
+        self.join_status = QLabel(""); self.join_status.setObjectName("badge"); self.join_status.setWordWrap(True)
+        self.join_status.setVisible(False); left.addWidget(self.join_status)
+        root.addLayout(left, 3)
+        right = QVBoxLayout(); right.setSpacing(14)
+        g = QGroupBox("Klipy"); gl = QVBoxLayout(g); gl.setSpacing(10)
+        for text, fn in (("➕ Přidat klipy…", self._browse_join), ("▲ Nahoru", lambda: self._move(-1)),
+                         ("▼ Dolů", lambda: self._move(1)), ("🗑 Odebrat vybrané", self._del_join),
+                         ("Vymazat vše", lambda: (self.join_list.clear(), self._join_status()))):
+            b = QPushButton(text); b.clicked.connect(fn); gl.addWidget(b)
+        right.addWidget(g)
+        g2 = QGroupBox("Výstup"); g2l = QVBoxLayout(g2); g2l.setSpacing(10)
+        g2l.addWidget(QLabel("Název souboru:"))
+        self.ed_join_name = QLineEdit("spojeno"); g2l.addWidget(self.ed_join_name)
+        right.addWidget(g2)
+        right.addStretch()
+        root.addLayout(right, 2)
+        return w
+
+    # ── Ořez ──────────────────────────────────────────────────────────────────
+    def _browse_trim(self):
+        paths, _ = _pick_open_files(self, "Vybrat video", "", "Video (*.mp4 *.mkv *.avi *.mov *.wmv *.m4v *.flv *.ts *.webm);;Vše (*)")
+        if paths: self._load_trim(paths[0])
+
+    def _load_trim(self, path):
+        self.src = path
+        self.info = probe_media(path)
+        d = self.info.get("duration") or 0
+        self.src_lbl.setText(f"<b>{Path(path).name}</b><br><span style='color:{C['muted']}'>{media_meta_line(self.info, 'video')}</span>")
+        self.slider.blockSignals(True); self.slider.setRange(0, int(d * 1000)); self.slider.setValue(0); self.slider.blockSignals(False)
+        self.ed_start.setText(fmt_ts(0)); self.ed_end.setText(fmt_ts(d))
+        self.tbl.setRowCount(0)
+        self._on_slider(0)
+
+    def _on_slider(self, v):
+        d = (self.info or {}).get("duration") or 0
+        self.pos_lbl.setText(f"{fmt_ts(v/1000)} / {fmt_ts(d)}")
+        if not self.src or not FFMPEG: return
+        self._pending_t = v / 1000
+        if not hasattr(self, "_deb"):
+            self._deb = QTimer(self); self._deb.setSingleShot(True); self._deb.timeout.connect(self._grab)
+        self._deb.start(220)
+
+    def _grab(self):
+        self._req += 1
+        out = str(_thumb_dir() / f"trim_{os.getpid()}_{self._req % 4}.jpg")
+        w = FrameAtWorker(self._req, self.src, self._pending_t, out)
+        w.done.connect(self._on_frame); self._fw.append(w)
+        w.finished.connect(lambda w=w: self._fw.remove(w) if w in self._fw else None)
+        w.start()
+
+    def _on_frame(self, req, path):
+        if req != self._req: return                       # zastaralý snímek
+        pm = QPixmap(path) if path else None
+        self.preview.set_pix(pm, "Náhled se nepodařilo načíst")
+
+    def _add_seg(self):
+        s, e = parse_time(self.ed_start.text()), parse_time(self.ed_end.text())
+        d = (self.info or {}).get("duration") or 0
+        if s is None or e is None or e <= s or (d and s >= d):
+            QMessageBox.warning(self, "Neplatný úsek", "Konec musí být větší než začátek (formát h:mm:ss nebo sekundy)."); return
+        e = min(e, d) if d else e
+        r = self.tbl.rowCount(); self.tbl.insertRow(r)
+        for c, txt in enumerate((fmt_ts(s), fmt_ts(e), fmt_ts(e - s))):
+            it = QTableWidgetItem(txt); it.setData(Qt.ItemDataRole.UserRole, (s, e)); self.tbl.setItem(r, c, it)
+
+    def _del_seg(self):
+        rows = sorted({i.row() for i in self.tbl.selectedItems()}, reverse=True)
+        for r in rows: self.tbl.removeRow(r)
+
+    def _segments(self):
+        segs = [self.tbl.item(r, 0).data(Qt.ItemDataRole.UserRole) for r in range(self.tbl.rowCount())]
+        if not segs:
+            s, e = parse_time(self.ed_start.text()), parse_time(self.ed_end.text())
+            if s is None or e is None or e <= s: return None
+            segs = [(s, e)]
+        d = (self.info or {}).get("duration") or 0
+        if self.combo_keep.currentIndex() == 1 and d:
+            segs = invert_segments(segs, d)
+        return segs
+
+    # ── Spojení ───────────────────────────────────────────────────────────────
+    def _browse_join(self):
+        paths, _ = _pick_open_files(self, "Vybrat klipy", "", "Video (*.mp4 *.mkv *.avi *.mov *.wmv *.m4v *.flv *.ts *.webm);;Vše (*)")
+        if paths: self._add_join(paths)
+
+    def _add_join(self, paths):
+        have = {self.join_list.item(i).toolTip() for i in range(self.join_list.count())}
+        for p in paths:
+            if p in have: continue
+            it = QListWidgetItem(Path(p).name); it.setToolTip(p)
+            data = self.join_list.infos.get(p)
+            self.join_list.addItem(it)
+        self.join_list.request_info(paths)
+        self._join_status()
+
+    def _del_join(self):
+        for it in self.join_list.selectedItems(): self.join_list.takeItem(self.join_list.row(it))
+        self._join_status()
+
+    def _move(self, d):
+        rows = sorted({self.join_list.row(i) for i in self.join_list.selectedItems()}, reverse=(d > 0))
+        for r in rows:
+            n = r + d
+            if 0 <= n < self.join_list.count():
+                it = self.join_list.takeItem(r); self.join_list.insertItem(n, it); it.setSelected(True)
+        self._join_status()
+
+    def _join_paths(self):
+        return [self.join_list.item(i).toolTip() for i in range(self.join_list.count())]
+
+    def _join_compat(self):
+        paths = self._join_paths()
+        infos = [self.join_list.infos.get(p) for p in paths]
+        if not paths or any(i is None for i in infos): return None, infos
+        key = lambda i: (i["vcodec"], i["w"], i["h"], round(i["fps"] or 0, 2), i["acodec"], i["sr"], i["ch"])
+        return all(key(i) == key(infos[0]) for i in infos), infos
+
+    def _join_status(self):
+        n = self.join_list.count()
+        if n < 2:
+            self.join_status.setVisible(False); return
+        ok, infos = self._join_compat()
+        if ok is None: txt = "Načítám informace o klipech…"
+        elif ok: txt = "✅ Klipy mají stejné parametry – spojí se okamžitě a bez ztráty kvality."
+        else: txt = "ℹ Klipy se liší (rozlišení / kodek / fps) – spojí se s překódováním na parametry prvního klipu."
+        tot = sum((i or {}).get("duration") or 0 for i in infos)
+        self.join_status.setText(f"{txt}   Celková délka {fmt_dur(tot)}"); self.join_status.setVisible(True)
+
+    # ── Společné ──────────────────────────────────────────────────────────────
+    def handle_drop(self, paths):
+        vids = [p for p in paths if Path(p).suffix.lower() in VIDEO_EXTS]
+        if not vids: return
+        if self.tabs.currentIndex() == 0: self._load_trim(vids[0])
+        else: self._add_join(vids)
+
+    def _out_dir(self, ref):
+        d = self._get_outdir()
+        return d if d else str(Path(ref).parent)
+
+    def _start(self):
+        if not FFMPEG:
+            QMessageBox.critical(self, "ffmpeg chybí", "ffmpeg nebyl nalezen."); return
+        if self.tabs.currentIndex() == 0:
+            if not self.src:
+                QMessageBox.warning(self, "Žádné video", "Nejdřív vyber video."); return
+            segs = self._segments()
+            if not segs:
+                QMessageBox.warning(self, "Žádný úsek", "Nastav začátek a konec, nebo přidej úseky."); return
+            mode = self.combo_mode.currentData()
+            ext = Path(self.src).suffix.lower()
+            if mode == "exact": ext = ".mkv" if ext == ".mkv" else ".mp4"
+            out = self._unique(os.path.join(self._out_dir(self.src), f"{Path(self.src).stem}_orez{ext}"))
+            task = {"op": "trim", "src": self.src, "segments": segs, "mode": mode, "out": out}
+        else:
+            paths = self._join_paths()
+            if len(paths) < 2:
+                QMessageBox.warning(self, "Málo klipů", "Přidej aspoň dva klipy."); return
+            ok, infos = self._join_compat()
+            if ok is None:
+                QMessageBox.information(self, "Moment", "Informace o klipech se ještě načítají, zkus to za chvilku."); return
+            ext = Path(paths[0]).suffix.lower() if ok else ".mp4"
+            name = re.sub(r'[\\/:*?"<>|]', "_", self.ed_join_name.text().strip() or "spojeno")
+            out = self._unique(os.path.join(self._out_dir(paths[0]), name + ext))
+            task = {"op": "join", "files": paths, "infos": infos, "copy": bool(ok), "out": out}
+        os.makedirs(os.path.dirname(out), exist_ok=True)
+        self.log_box.clear(); self.prog.setValue(0)
+        self.btn_start.setEnabled(False); self.btn_stop.setEnabled(True)
+        self.worker = TrimJoinWorker(task)
+        self.worker.progress.connect(lambda p: self.prog.setValue(int(p)))
+        self.worker.log.connect(self.log_box.append)
+        self.worker.done.connect(self._done)
+        self.worker.start()
+
+    @staticmethod
+    def _unique(path):
+        base, ext = os.path.splitext(path); n = 2
+        while os.path.exists(path):
+            path = f"{base}_{n}{ext}"; n += 1
+        return path
+
+    def _done(self, ok, msg):
+        self.btn_start.setEnabled(True); self.btn_stop.setEnabled(False)
+        if ok:
+            self.log_box.append(f"✅ Hotovo: {msg}")
+            QMessageBox.information(self, "Hotovo", f"Uloženo:\n{msg}")
+        else:
+            self.log_box.append(f"❌ {msg}")
+            QMessageBox.warning(self, "Nepovedlo se", msg)
 
 
 class MainWindow(QMainWindow):
@@ -6264,10 +7205,10 @@ class MainWindow(QMainWindow):
         paths = expand_paths([u.toLocalFile() for u in e.mimeData().urls()])
         pg = self.stack.currentWidget()
         lists = pg.findChildren(DropList)
-        if lists:
-            lists[0].ingest(paths)
-        elif hasattr(pg, "handle_drop"):
+        if hasattr(pg, "handle_drop"):
             pg.handle_drop(paths)
+        elif lists:
+            lists[0].ingest(paths)
         e.acceptProposedAction()
 
     def __init__(self):
@@ -6301,11 +7242,17 @@ class MainWindow(QMainWindow):
         main_lay.addWidget(self.sidebar)
 
         self.stack = QStackedWidget()
-        self.pages = [VideoPage(), SubtitleBurnPage(), AudioPage(), Mp3BatchPage(), MkvPage(), SubtitleTranslatePage()]
+        self.pages = [VideoPage(), SubtitleBurnPage(), AudioPage(), MkvPage(), SubtitleTranslatePage(), TrimJoinPage()]
         for p in self.pages:
             self.stack.addWidget(p)
         polish_ui(self.stack)
         main_lay.addWidget(self.stack, 1)
+        self.pages[3].translate_requested.connect(self._to_translate)
+
+    def _to_translate(self, paths):
+        """Titulky vytažené z MKV se rovnou přidají do stránky Překlad."""
+        self.pages[4].handle_drop(paths)
+        self.sidebar._select(4)
 
     def _switch_page(self, idx):
         self.stack.setCurrentIndex(idx)

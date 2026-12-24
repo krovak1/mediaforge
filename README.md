@@ -1,4 +1,14 @@
-# MediaForge 2.5
+# MediaForge 2.5.1
+
+## Novinky ve verzi 2.5.1
+
+- **Vzdušnější vzhled**: větší mezery a zaoblení, přehlednější karty, lepší kontrast textu na tlačítkách ve všech motivech
+- **Karty souborů** s miniaturou, délkou, rozlišením, kodekem a velikostí (Video, Audio, MKV, Překlad)
+- **Odhad velikosti výstupu** před převodem videa; čas se odhaduje podle rychlosti předchozích převodů
+- **Audio a MP3 Batch jsou jedna stránka**: přepínač „Soubory / Celá složka“ – celá složka zachová strukturu podsložek, ID3 tagy a zkopíruje obálky a playlisty; používá stejné profily a formáty jako běžná konverze
+- **MKV Titulky**: náhled obsahu stopy, příznaky (výchozí / vynucené / pro neslyšící), „Extrahovat a přeložit“ (pošle SRT rovnou do Překladu), přibalení externích titulků do kopie MKV, odebrání vybraných stop bez překódování
+- **Překlad**: karty s počtem titulků, „Vyzkoušet na prvních titulcích“ (náhled stylu před celým filmem), klíč se dá zadat i proměnnou `GEMINI_API_KEY`
+- **Nový modul Ořez a spojení**: vystřižení části videa (rychle bez překódování, nebo přesně), více úseků, vystřižení reklam, spojení klipů (bez ztráty, když mají stejné parametry)
 
 ## Novinky ve verzi 2.5
 
@@ -18,10 +28,10 @@ extrakce titulků z MKV a překlad titulků.
 
 | Systém | Soubor | Příkaz |
 |---|---|---|
-| Windows (instalátor) | `MediaForge-Setup-2.5.exe` | spustit |
+| Windows (instalátor) | `MediaForge-Setup-2.5.1.exe` | spustit |
 | Windows (portable) | `MediaForge.exe` | spustit, nic se neinstaluje |
-| Fedora / openSUSE | `mediaforge-2.5-1.noarch.rpm` | `sudo dnf install ./mediaforge-2.5-1.noarch.rpm` |
-| Debian / Ubuntu | `mediaforge_2.5_all.deb` | `sudo apt install ./mediaforge_2.5_all.deb` |
+| Fedora / openSUSE | `mediaforge-2.5.1-1.noarch.rpm` | `sudo dnf install ./mediaforge-2.5.1-1.noarch.rpm` |
+| Debian / Ubuntu | `mediaforge_2.5.1_all.deb` | `sudo apt install ./mediaforge_2.5.1_all.deb` |
 
 Windows verze má ffmpeg a ffprobe zabalené uvnitř, nic se nestahuje.
 Na Linuxu se používá systémový `ffmpeg` (na Fedoře plná verze vyžaduje
@@ -47,7 +57,7 @@ release/                 hotové balíčky (jen v ZIPu, v gitu ignorováno)
 
 ## Build
 
-**Nejjednodušeji přes GitHub Actions:** pushni tag `v2.5`, workflow `Build MediaForge`
+**Nejjednodušeji přes GitHub Actions:** pushni tag `v2.5.1`, workflow `Build MediaForge`
 postaví `.exe`, instalátor, `.deb` i `.rpm` a přiloží je k novému GitHub Release.
 Windows počítač nepotřebuješ.
 
@@ -59,7 +69,7 @@ build_windows.bat
 ```
 
 Skript stáhne ffmpeg, postaví `windows\dist\MediaForge.exe` (onefile) a pokud je
-v PATH `makensis`, i `windows\MediaForge-Setup-2.5.exe`.
+v PATH `makensis`, i `windows\MediaForge-Setup-2.5.1.exe`.
 
 **Lokálně na Linuxu:**
 

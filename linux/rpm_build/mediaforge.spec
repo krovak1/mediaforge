@@ -1,5 +1,5 @@
 Name:           mediaforge
-Version:        2.5
+Version:        2.5.1
 Release:        1%{?dist}
 Summary:        Kompletní mediální nástroj (video/audio konverze, titulky, ID3)
 
@@ -57,6 +57,9 @@ update-desktop-database -q %{_datadir}/applications &>/dev/null || :
 gtk-update-icon-cache -q %{_datadir}/icons/hicolor &>/dev/null || :
 
 %changelog
+* Thu Dec 24 2026 Marek Chromý <marek@example.com> - 2.5.1-1
+- Verze 2.5.1 – vzdušnější vzhled, karty souborů s náhledem, odhad velikosti, modul Ořez a spojení
+
 * Thu Dec 24 2026 Marek Chromý <marek@example.com> - 2.5-1
 - Verze 2.5 – nové motivy (Mušle, Retro 97, Jantar, Neon), design podle AudioForge, audio profily, náhled titulků, opravy
 

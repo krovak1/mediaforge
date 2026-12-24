@@ -7,7 +7,7 @@ cd "$(dirname "${BASH_SOURCE[0]}")"
 
 REPO="${1:-mediaforge}"
 VIS="${2:-private}"
-VER="$(grep -m1 '^APP_VERSION' src/mediaforge.py | cut -d'"' -f2)"
+VER="$(grep -m1 '^APP_VERSION' src/mediaforge.py | cut -d'"' -f2 | tr ' ' '-')"
 USER_GH="$(gh api user --jq .login)"
 
 [ -d .git ] || git init -b main

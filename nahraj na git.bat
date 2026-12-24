@@ -7,6 +7,7 @@ if "%REPO%"=="" set REPO=mediaforge
 set VIS=%2
 if "%VIS%"=="" set VIS=private
 for /f "tokens=2 delims=^"" %%a in ('findstr /b "APP_VERSION" src\mediaforge.py') do set VER=%%a
+set VER=%VER: =-%
 for /f %%u in ('gh api user --jq .login') do set GHU=%%u
 
 if not exist .git git init -b main
