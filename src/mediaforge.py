@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# MediaForge v2.0
+# MediaForge v2.5
 # Autor: Marek Chromý
 # Licence: MIT
 
@@ -19,7 +19,7 @@ GPU akcelerace na Linuxu:
   Intel  → VAAPI (h264_vaapi / hevc_vaapi)  – /dev/dri/renderD128
 """
 
-import sys, os, re, json, shutil, subprocess, platform, time, threading, zipfile, urllib.request
+import sys, os, re, json, shutil, subprocess, platform, time, threading, zipfile, urllib.request, functools
 from pathlib import Path
 
 from PyQt6.QtWidgets import (
@@ -31,7 +31,7 @@ from PyQt6.QtWidgets import (
     QScrollArea, QGridLayout, QSizePolicy, QStackedWidget, QSlider
 )
 from PyQt6.QtCore import Qt, QThread, pyqtSignal, QSize, QUrl, QMimeData, QTimer, QPoint, QPointF, QRectF
-from PyQt6.QtGui import QFont, QColor, QDragEnterEvent, QDropEvent, QPainter, QLinearGradient, QBrush, QPen, QIcon, QPixmap, QPolygon, QPolygonF, QPainterPath
+from PyQt6.QtGui import QFont, QFontMetricsF, QColor, QDragEnterEvent, QDropEvent, QPainter, QLinearGradient, QBrush, QPen, QIcon, QPixmap, QPolygon, QPolygonF, QPainterPath
 
 
 # ══════════════════════════════════════════════════════════════════════════════
@@ -80,35 +80,37 @@ def _force_light_native_dialogs():
 #  Výběrová okna souborů – zpátky na nativní (Explorer-style) dialog na všech
 #  platformách; světlé barvy na Windows zajišťuje _force_light_native_dialogs().
 # ══════════════════════════════════════════════════════════════════════════════
-_LIGHT_DLG_QSS = """
-QDialog, QWidget { background:#f3ebe4; color:#2b2420; }
-QLineEdit, QComboBox, QListView, QTreeView, QTableView, QAbstractItemView {
-    background:#fffdfa; color:#2b2420; border:1px solid #d9cbbf; border-radius:6px;
-    selection-background-color:#e05800; selection-color:#ffffff; }
-QHeaderView::section { background:#f3ebe4; color:#2b2420; border:none; padding:4px; }
-QPushButton, QToolButton { background:#fbf6f1; color:#2b2420; border:1px solid #d9cbbf;
-    border-radius:8px; padding:5px 14px; min-height:22px; }
-QPushButton:hover, QToolButton:hover { border-color:#e05800; }
-QPushButton:default { background:#e05800; color:#ffffff; border-color:#e05800; }
-QSplitter::handle { background:#d9cbbf; }
-QScrollBar:vertical { background:#f3ebe4; width:10px; }
-QScrollBar::handle:vertical { background:#cdbcae; border-radius:5px; min-height:24px; }
-QScrollBar:horizontal { background:#f3ebe4; height:10px; }
-QScrollBar::handle:horizontal { background:#cdbcae; border-radius:5px; min-width:24px; }
-QScrollBar::add-line, QScrollBar::sub-line { width:0; height:0; }
+def _light_dlg_qss():
+    """Styl záložního Qt dialogu – vždy motiv „Světlý“, nezávisle na motivu aplikace."""
+    t = THEMES["light"]
+    return f"""
+QDialog, QWidget {{ background:{t['bg']}; color:{t['text']}; }}
+QLineEdit, QComboBox, QListView, QTreeView, QTableView, QAbstractItemView {{
+    background:{t['field']}; color:{t['text']}; border:1px solid {t['border']}; border-radius:8px;
+    selection-background-color:{t['accent']}; selection-color:{t['on_accent']}; }}
+QHeaderView::section {{ background:{t['bg']}; color:{t['muted']}; border:none; padding:4px; }}
+QPushButton, QToolButton {{ background:{t['card2']}; color:{t['text']}; border:1px solid {t['border']};
+    border-radius:9px; padding:5px 14px; min-height:22px; }}
+QPushButton:hover, QToolButton:hover {{ border-color:{t['accent']}; }}
+QPushButton:default {{ background:{t['accent']}; color:{t['on_accent']}; border-color:{t['accent']}; }}
+QSplitter::handle {{ background:{t['border']}; }}
+QScrollBar:vertical {{ background:{t['bg']}; width:10px; }}
+QScrollBar::handle:vertical {{ background:{t['scroll_h']}; border-radius:5px; min-height:24px; }}
+QScrollBar:horizontal {{ background:{t['bg']}; height:10px; }}
+QScrollBar::handle:horizontal {{ background:{t['scroll_h']}; border-radius:5px; min-width:24px; }}
+QScrollBar::add-line, QScrollBar::sub-line {{ width:0; height:0; }}
 """
 
 def _light_palette():
-    from PyQt6.QtGui import QPalette, QColor
+    from PyQt6.QtGui import QPalette
+    t = THEMES["light"]
     pal = QPalette()
-    for role, col in (
-        (QPalette.ColorRole.Window, "#f3ebe4"), (QPalette.ColorRole.WindowText, "#2b2420"),
-        (QPalette.ColorRole.Base, "#fffdfa"), (QPalette.ColorRole.AlternateBase, "#fbf6f1"),
-        (QPalette.ColorRole.Text, "#2b2420"), (QPalette.ColorRole.Button, "#fbf6f1"),
-        (QPalette.ColorRole.ButtonText, "#2b2420"), (QPalette.ColorRole.Highlight, "#e05800"),
-        (QPalette.ColorRole.HighlightedText, "#ffffff"),
-    ):
-        pal.setColor(role, QColor(col))
+    for role, key in ((QPalette.ColorRole.Window, "bg"), (QPalette.ColorRole.WindowText, "text"),
+                      (QPalette.ColorRole.Base, "field"), (QPalette.ColorRole.AlternateBase, "card"),
+                      (QPalette.ColorRole.Text, "text"), (QPalette.ColorRole.Button, "card2"),
+                      (QPalette.ColorRole.ButtonText, "text"), (QPalette.ColorRole.Highlight, "accent"),
+                      (QPalette.ColorRole.HighlightedText, "on_accent")):
+        pal.setColor(role, QColor(t[key]))
     return pal
 
 def _dolphin_places():
@@ -163,18 +165,31 @@ def _make_dialog(parent=None, caption="", directory="", filter=""):
     Linux/macOS: vlastní Qt dialog s pevnou světlou paletou (nativní KDE dialog
     by jinak následoval tmavý motiv Plasmy)."""
     dlg = QFileDialog(parent, caption, directory, filter)
-    if platform.system() != "Windows":
+    if not _native_dialogs():
         dlg.setOption(QFileDialog.Option.DontUseNativeDialog, True)
         dlg.setPalette(_light_palette())
-        dlg.setStyleSheet(_LIGHT_DLG_QSS)
+        dlg.setStyleSheet(_light_dlg_qss())
         try:
             dlg.setSidebarUrls(_dolphin_places())
         except Exception:
             pass
     return dlg
 
-def _pick_open_files(parent=None, caption="", directory="", filter="", **kw):
+def _native_dialogs():
+    """True = nativní systémová okna (Průzkumník / Dolphin / GTK portál) jako v AudioForge.
+    Na Linuxu jen v prostředí s nativní integrací (KDE, GNOME…); jinde by Qt dialog zdědil
+    styl aplikace, proto tam nastoupí vlastní světlý Qt dialog. Vynutit jde proměnnou
+    MEDIAFORGE_DIALOG=native|qt."""
+    force = os.environ.get("MEDIAFORGE_DIALOG", "").lower()
+    if force in ("native", "qt"):
+        return force == "native"
     if platform.system() == "Windows":
+        return True
+    desk = os.environ.get("XDG_CURRENT_DESKTOP", "").upper()
+    return any(x in desk for x in ("KDE", "GNOME", "UNITY", "CINNAMON", "MATE", "XFCE", "LXQT", "BUDGIE", "PANTHEON", "COSMIC"))
+
+def _pick_open_files(parent=None, caption="", directory="", filter="", **kw):
+    if _native_dialogs():
         return QFileDialog.getOpenFileNames(parent, caption, directory, filter, **kw)
     dlg = _make_dialog(parent, caption, directory, filter)
     dlg.setFileMode(QFileDialog.FileMode.ExistingFiles)
@@ -184,7 +199,7 @@ def _pick_open_files(parent=None, caption="", directory="", filter="", **kw):
     return [], ""
 
 def _pick_open_file(parent=None, caption="", directory="", filter="", **kw):
-    if platform.system() == "Windows":
+    if _native_dialogs():
         return QFileDialog.getOpenFileName(parent, caption, directory, filter, **kw)
     dlg = _make_dialog(parent, caption, directory, filter)
     dlg.setFileMode(QFileDialog.FileMode.ExistingFile)
@@ -194,7 +209,7 @@ def _pick_open_file(parent=None, caption="", directory="", filter="", **kw):
     return "", ""
 
 def _pick_dir(parent=None, caption="", directory="", **kw):
-    if platform.system() == "Windows":
+    if _native_dialogs():
         return QFileDialog.getExistingDirectory(parent, caption, directory)
     dlg = _make_dialog(parent, caption, directory)
     dlg.setFileMode(QFileDialog.FileMode.Directory)
@@ -208,189 +223,277 @@ def _pick_dir(parent=None, caption="", directory="", **kw):
 #  TEMA / BARVY  –  Dark / Light / Grey
 # ══════════════════════════════════════════════════════════════════════════════
 
-THEMES = {
-    "dark": {
-        "bg":          "#0c0c10", "bg2":         "#121218",
-        "panel":       "#15151c", "card":        "#1a1a22",
-        "card2":       "#22222d", "field":       "#14141b",
-        "border":      "#2a2a37", "border2":     "#383849",
-        "accent":      "#ff6b00", "accent_h":    "#ff9a4d",
-        "accent_dim":  "#2e1c10", "accent_text": "#ffb27a",
-        "text":        "#eeeef3", "text2":       "#a9a9bd", "muted": "#6c6c85",
-        "success":     "#34d399", "error":       "#f87171",
-        "warning":     "#fbbf24", "info":        "#60a5fa",
-        "sidebar_bg":  "#121218", "sidebar_w":   "236",
-        "scroll_h":    "#383849",
-    },
-    "grey": {
-        "bg":          "#1d1d20", "bg2":         "#232327",
-        "panel":       "#2a2a2f", "card":        "#2b2b30",
-        "card2":       "#34343a", "field":       "#242428",
-        "border":      "#3d3d45", "border2":     "#4e4e58",
-        "accent":      "#ff6b00", "accent_h":    "#ff9a4d",
-        "accent_dim":  "#3b2412", "accent_text": "#ffb880",
-        "text":        "#e8e8ec", "text2":       "#a8a8b8", "muted": "#7a7a88",
-        "success":     "#4ade80", "error":       "#f87171",
-        "warning":     "#fbbf24", "info":        "#93c5fd",
-        "sidebar_bg":  "#18181b", "sidebar_w":   "236",
-        "scroll_h":    "#55555f",
-    },
-    "light": {   # mušlový odstín, ne čistě bílý
-        "bg":          "#f3ebe4", "bg2":         "#fbf6f1",
-        "panel":       "#fbf6f1", "card":        "#fbf6f1",
-        "card2":       "#f4ece4", "field":       "#fffdfa",
-        "border":      "#e3d6ca", "border2":     "#d2c2b3",
-        "accent":      "#e05800", "accent_h":    "#ff7a1f",
-        "accent_dim":  "#fbe6d6", "accent_text": "#b24400",
-        "text":        "#2b231d", "text2":       "#5c4f45", "muted": "#9a8b7e",
-        "success":     "#15803d", "error":       "#dc2626",
-        "warning":     "#d97706", "info":        "#2563eb",
-        "sidebar_bg":  "#ece2d9", "sidebar_w":   "236",
-        "scroll_h":    "#cdbfb1",
-    },
+def _mix(a, b, t):
+    """Smíchá dvě barvy (t = 0 → a, t = 1 → b)."""
+    a, b = QColor(a), QColor(b)
+    return "#%02x%02x%02x" % tuple(round(x + (y - x) * t) for x, y in
+                                   ((a.red(), b.red()), (a.green(), b.green()), (a.blue(), b.blue())))
+
+def _lighten(color, amt=0.14):
+    return _mix(color, "#ffffff", amt)
+
+def _contrast(a, b):
+    def lum(c):
+        c = QColor(c)
+        v = [x / 12.92 if x <= .03928 else ((x + .055) / 1.055) ** 2.4
+             for x in (c.redF(), c.greenF(), c.blueF())]
+        return .2126 * v[0] + .7152 * v[1] + .0722 * v[2]
+    lo, hi = sorted((lum(a), lum(b)))
+    return (hi + .05) / (lo + .05)
+
+# Základní palety – stejná sada motivů jako v AudioForge / Strážci / Čističi
+_BASE_THEMES = {
+    "dark":   {"bg": "#0d1014", "side": "#11151a", "surface": "#161b21", "surface2": "#1c222a", "hover": "#232a33",
+               "border": "#262d36", "text": "#e8ebf0", "muted": "#8a94a3", "accent": "#14b8a6", "accent2": "#0ea5e9",
+               "ok": "#22c55e", "warn": "#f59e0b", "danger": "#ef4444"},
+    "grey":   {"bg": "#1e1f22", "side": "#26272b", "surface": "#2b2d31", "surface2": "#33353a", "hover": "#3d3f45",
+               "border": "#3f4147", "text": "#e6e7ea", "muted": "#9a9da5", "accent": "#14b8a6", "accent2": "#0ea5e9",
+               "ok": "#22c55e", "warn": "#f59e0b", "danger": "#ef4444"},
+    "light":  {"bg": "#f3f5f8", "side": "#ffffff", "surface": "#ffffff", "surface2": "#f0f3f6", "hover": "#e8edf2",
+               "border": "#dde3ea", "text": "#141a22", "muted": "#5f6b7a", "accent": "#0d9488", "accent2": "#0284c7",
+               "ok": "#16a34a", "warn": "#d97706", "danger": "#dc2626"},
+    "mussel": {"bg": "#f4f2f8", "side": "#ece9f4", "surface": "#ffffff", "surface2": "#f4f1f9", "hover": "#e8e3f2",
+               "border": "#ddd7e8", "text": "#1c1e35", "muted": "#6a6782", "accent": "#3d4a8f", "accent2": "#7b5aa6",
+               "ok": "#17876a", "warn": "#c07812", "danger": "#c0334f"},
+    "retro":  {"bg": "#1d1d2b", "side": "#232334", "surface": "#29293d", "surface2": "#323249", "hover": "#3b3b56",
+               "border": "#45455f", "text": "#e6e6ef", "muted": "#9c9cb6", "accent": "#2ee62e", "accent2": "#c9a63a",
+               "ok": "#2ee62e", "warn": "#e6b422", "danger": "#ef4444"},
+    "amber":  {"bg": "#12100c", "side": "#17140f", "surface": "#1f1b14", "surface2": "#28231a", "hover": "#332c20",
+               "border": "#3a3224", "text": "#f3ead9", "muted": "#a89a80", "accent": "#f59e0b", "accent2": "#ea580c",
+               "ok": "#84cc16", "warn": "#f59e0b", "danger": "#ef4444"},
+    "neon":   {"bg": "#0e0a18", "side": "#130d21", "surface": "#1a122c", "surface2": "#221839", "hover": "#2d2049",
+               "border": "#33254f", "text": "#f1ebff", "muted": "#9d8fc0", "accent": "#ec4899", "accent2": "#8b5cf6",
+               "ok": "#22d3ee", "warn": "#fbbf24", "danger": "#f43f5e"},
 }
+THEME_NAMES = {"dark": "Tmavý", "grey": "Šedý", "light": "Světlý", "mussel": "Mušle",
+               "retro": "Retro 97", "amber": "Jantar", "neon": "Neon"}
+
+
+def _make_theme(b):
+    """Z palety ve stylu AudioForge odvodí všechny klíče, které MediaForge používá."""
+    acc = b["accent"]
+    mid = _mix(acc, b["accent2"], .5)
+    acc_text = acc if _contrast(acc, b["surface"]) >= 3.0 else _mix(acc, b["text"], .45)
+    return {
+        "bg": b["bg"], "bg2": b["surface2"], "panel": b["side"],
+        "card": b["surface"], "card2": b["hover"], "field": b["surface2"],
+        "border": b["border"], "border2": _mix(b["border"], b["text"], .22),
+        "accent": acc, "accent2": b["accent2"], "accent_h": _lighten(acc),
+        "accent_dim": _mix(acc, b["surface"], .86), "accent_text": acc_text,
+        "on_accent": "#ffffff" if _contrast("#ffffff", mid) >= 2.1 else "#0b0f14",
+        "text": b["text"], "text2": _mix(b["text"], b["muted"], .5), "muted": b["muted"],
+        "success": b["ok"], "error": b["danger"], "warning": b["warn"], "info": b["accent2"],
+        "sidebar_bg": b["side"], "sidebar_w": "244",
+        "scroll_h": _mix(b["border"], b["muted"], .5),
+        "dark": "1" if QColor(b["bg"]).lightnessF() < .5 else "0",
+    }
+
+
+THEMES = {k: _make_theme(v) for k, v in _BASE_THEMES.items()}
 
 C = dict(THEMES["light"])
 _current_theme = "light"
 
 def set_theme(name: str):
-    global C, _current_theme
+    global _current_theme
+    if name not in THEMES:
+        name = "light"
     _current_theme = name
     C.clear()
     C.update(THEMES[name])
 
+
+def _settings_path():
+    return _config_dir() / "settings.json"
+
+def load_saved_theme():
+    try:
+        p = _settings_path()
+        if p.exists():
+            t = json.loads(p.read_text(encoding="utf-8")).get("theme")
+            if t in THEMES:
+                return t
+    except Exception:
+        pass
+    return "light"
+
+def save_theme(name):
+    try:
+        p = _settings_path()
+        d = {}
+        if p.exists():
+            try: d = json.loads(p.read_text(encoding="utf-8"))
+            except Exception: d = {}
+        d["theme"] = name
+        p.write_text(json.dumps(d, ensure_ascii=False, indent=2), encoding="utf-8")
+    except Exception:
+        pass
+
+
+def _asset_png(key, size, draw):
+    """Malé PNG pro url() ve stylu (šipky, fajfka). Kreslí QImage → funguje i před QApplication."""
+    import tempfile, zlib
+    from PyQt6.QtGui import QImage
+    d = os.path.join(tempfile.gettempdir(), "mediaforge-assets-%s" % (os.getuid() if hasattr(os, "getuid") else "win"))
+    os.makedirs(d, exist_ok=True)
+    path = os.path.join(d, "%s-%08x.png" % (key.split(":")[0], zlib.crc32(key.encode())))
+    if not os.path.exists(path):
+        img = QImage(size * 2, size * 2, QImage.Format.Format_ARGB32)
+        img.fill(0)
+        qp = QPainter(img)
+        qp.setRenderHint(QPainter.RenderHint.Antialiasing)
+        qp.scale(2, 2)
+        draw(qp, size)
+        qp.end()
+        img.save(path)
+    return path.replace("\\", "/")
+
+def _arrow_asset(kind, color):
+    def draw(qp, s):
+        pen = QPen(QColor(color), 1.8)
+        pen.setCapStyle(Qt.PenCapStyle.RoundCap); pen.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
+        qp.setPen(pen)
+        m = s * 0.28
+        if kind == "down":
+            qp.drawPolyline(QPolygonF([QPointF(m, s * .38), QPointF(s / 2, s * .64), QPointF(s - m, s * .38)]))
+        else:
+            qp.drawPolyline(QPolygonF([QPointF(m, s * .62), QPointF(s / 2, s * .36), QPointF(s - m, s * .62)]))
+    return _asset_png(f"arrow-{kind}:{color}", 14, draw)
+
+def _check_asset(color):
+    def draw(qp, s):
+        pen = QPen(QColor(color), 2.2)
+        pen.setCapStyle(Qt.PenCapStyle.RoundCap); pen.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
+        qp.setPen(pen)
+        qp.drawPolyline(QPolygonF([QPointF(s * .22, s * .52), QPointF(s * .42, s * .72), QPointF(s * .78, s * .30)]))
+    return _asset_png(f"check:{color}", 14, draw)
+
+
 def build_stylesheet():
     t = C
-    grad = (f"qlineargradient(x1:0,y1:0,x2:0,y2:1,stop:0 {t['accent_h']},stop:1 {t['accent']})")
-    grad_h = (f"qlineargradient(x1:0,y1:0,x2:0,y2:1,stop:0 #ffae6b,stop:1 {t['accent_h']})")
-    return (
-        f"QWidget{{background-color:transparent;color:{t['text']};"
-        f"font-family:'Inter','Segoe UI','Ubuntu','Noto Sans',sans-serif;font-size:13px;}}\n"
-        f"QMainWindow, QDialog{{background-color:{t['bg']};}}\n"
+    g  = (f"qlineargradient(x1:0,y1:0,x2:1,y2:1,stop:0 {t['accent']},stop:1 {t['accent2']})")
+    gh = (f"qlineargradient(x1:0,y1:0,x2:1,y2:1,stop:0 {_lighten(t['accent'])},stop:1 {_lighten(t['accent2'])})")
+    oa = t["on_accent"]
+    arrow_dn = _arrow_asset("down", t["muted"])
+    arrow_dn_h = _arrow_asset("down", t["accent"])
+    spin_up = _arrow_asset("up", t["muted"])
+    check = _check_asset(oa)
+    return f"""
+QWidget {{ background-color: transparent; color: {t['text']};
+    font-family: "Inter", "Segoe UI Variable Text", "Segoe UI", "Noto Sans", "Cantarell", "DejaVu Sans", sans-serif; font-size: 13px; }}
+QMainWindow, QDialog {{ background-color: {t['bg']}; }}
+QMessageBox {{ background-color: {t['bg']}; }}
 
-        # ── Karty (skupiny nastavení) ─────────────────────────────────────────
-        f"QGroupBox{{background-color:{t['card']};border:1px solid {t['border']};"
-        f"border-radius:16px;margin-top:0px;padding:40px 16px 14px 16px;}}\n"
-        f"QGroupBox::title{{subcontrol-origin:padding;subcontrol-position:top left;"
-        f"left:18px;top:14px;padding:0;background-color:transparent;"
-        f"color:{t['muted']};font-size:11px;font-weight:700;}}\n"
+QGroupBox {{ background-color: {t['card']}; border: 1px solid {t['border']}; border-radius: 16px;
+    margin-top: 0px; padding: 40px 16px 14px 16px; }}
+QGroupBox::title {{ subcontrol-origin: padding; subcontrol-position: top left; left: 18px; top: 14px;
+    padding: 0; background-color: transparent; color: {t['muted']}; font-size: 11px; font-weight: 700; }}
 
-        # ── Tlačítka ─────────────────────────────────────────────────────────
-        f"QPushButton{{background-color:{t['card2']};color:{t['text']};"
-        f"border:1px solid {t['border2']};border-radius:10px;padding:7px 16px;"
-        f"font-size:13px;font-weight:600;min-height:34px;}}\n"
-        f"QPushButton:hover{{border-color:{t['accent']};color:{t['accent_text']};}}\n"
-        f"QPushButton:pressed{{background-color:{t['accent_dim']};border-color:{t['accent']};}}\n"
-        f"QPushButton:disabled{{background-color:{t['card']};color:{t['muted']};"
-        f"border-color:{t['border']};}}\n"
-        f"QPushButton#primary{{background:{grad};color:white;border:none;"
-        f"font-weight:700;font-size:15px;min-height:44px;border-radius:12px;padding:8px 26px;}}\n"
-        f"QPushButton#primary:hover{{background:{grad_h};color:white;}}\n"
-        f"QPushButton#primary:pressed{{background:{t['accent']};}}\n"
-        f"QPushButton#primary:disabled{{background:{t['accent_dim']};color:{t['muted']};}}\n"
-        f"QPushButton#danger{{background-color:transparent;color:{t['error']};"
-        f"border:1px solid {t['border2']};border-radius:10px;}}\n"
-        f"QPushButton#danger:hover{{background-color:{t['error']};color:white;"
-        f"border-color:{t['error']};}}\n"
-        f"QPushButton#danger:disabled{{background-color:transparent;color:{t['muted']};"
-        f"border-color:{t['border']};}}\n"
-        f"QPushButton#pill{{background-color:{t['card2']};color:{t['text2']};"
-        f"border:1px solid {t['border']};border-radius:16px;padding:5px 14px;"
-        f"font-size:12px;min-height:28px;}}\n"
-        f"QPushButton#pill:hover{{background-color:{t['accent_dim']};"
-        f"border-color:{t['accent']};color:{t['accent_text']};}}\n"
-        f"QPushButton#pill_active{{background:{grad};color:white;border:none;"
-        f"border-radius:16px;padding:5px 14px;font-size:12px;font-weight:600;min-height:28px;}}\n"
+QPushButton {{ background-color: {t['card2']}; color: {t['text']}; border: 1px solid {t['border']};
+    border-radius: 10px; padding: 7px 16px; font-size: 13px; font-weight: 600; min-height: 34px; outline: 0; }}
+QPushButton:hover {{ border-color: {t['accent']}; color: {t['accent_text']}; }}
+QPushButton:pressed {{ background-color: {t['accent_dim']}; border-color: {t['accent']}; }}
+QPushButton:disabled {{ background-color: {t['card']}; color: {t['muted']}; border-color: {t['border']}; }}
+QPushButton#primary {{ background: {g}; color: {oa}; border: none; font-weight: 700; font-size: 15px;
+    min-height: 44px; border-radius: 12px; padding: 8px 26px; }}
+QPushButton#primary:hover {{ background: {gh}; color: {oa}; }}
+QPushButton#primary:pressed {{ background: {t['accent']}; }}
+QPushButton#primary:disabled {{ background: {t['border']}; color: {t['muted']}; }}
+QPushButton#danger {{ background-color: transparent; color: {t['error']}; border: 1px solid {t['border2']}; border-radius: 10px; }}
+QPushButton#danger:hover {{ background-color: {t['error']}; color: white; border-color: {t['error']}; }}
+QPushButton#danger:disabled {{ background-color: transparent; color: {t['muted']}; border-color: {t['border']}; }}
+QPushButton#pill {{ background-color: {t['card2']}; color: {t['text2']}; border: 1px solid {t['border']};
+    border-radius: 16px; padding: 5px 14px; font-size: 12px; min-height: 28px; }}
+QPushButton#pill:hover {{ background-color: {t['accent_dim']}; border-color: {t['accent']}; color: {t['accent_text']}; }}
+QPushButton#pill_active {{ background: {g}; color: {oa}; border: none; border-radius: 16px;
+    padding: 5px 14px; font-size: 12px; font-weight: 600; min-height: 28px; }}
 
-        # ── Výběry a vstupy ───────────────────────────────────────────────────
-        f"QComboBox{{background-color:{t['field']};border:1px solid {t['border']};"
-        f"border-radius:10px;padding:6px 12px;color:{t['text']};min-height:36px;}}\n"
-        f"QComboBox:hover{{border-color:{t['border2']};}}\n"
-        f"QComboBox:focus,QComboBox:on{{border-color:{t['accent']};}}\n"
-        f"QComboBox::drop-down{{border:none;width:28px;}}\n"
-        f"QComboBox QAbstractItemView{{background-color:{t['card']};border:1px solid {t['border2']};"
-        f"border-radius:10px;outline:none;padding:4px;"
-        f"selection-background-color:{t['accent_dim']};selection-color:{t['accent_text']};}}\n"
+QComboBox {{ background-color: {t['field']}; border: 1px solid {t['border']}; border-radius: 10px;
+    padding: 6px 12px; color: {t['text']}; min-height: 36px; }}
+QComboBox:hover {{ border-color: {t['border2']}; }}
+QComboBox:focus, QComboBox:on {{ border-color: {t['accent']}; }}
+QComboBox::drop-down {{ border: none; width: 30px; }}
+QComboBox::down-arrow {{ image: url({arrow_dn}); width: 14px; height: 14px; }}
+QComboBox::down-arrow:on, QComboBox::down-arrow:hover {{ image: url({arrow_dn_h}); }}
+QComboBox QAbstractItemView {{ background-color: {t['card']}; border: 1px solid {t['border2']}; border-radius: 10px;
+    outline: none; padding: 4px; selection-background-color: {t['accent_dim']}; selection-color: {t['accent_text']}; }}
 
-        f"QLineEdit,QSpinBox,QDoubleSpinBox{{background-color:{t['field']};"
-        f"border:1px solid {t['border']};border-radius:10px;padding:6px 12px;"
-        f"color:{t['text']};min-height:36px;selection-background-color:{t['accent']};"
-        f"selection-color:white;}}\n"
-        f"QLineEdit:focus,QSpinBox:focus,QDoubleSpinBox:focus{{border:1px solid {t['accent']};}}\n"
-        f"QLineEdit:hover,QSpinBox:hover,QDoubleSpinBox:hover{{border-color:{t['border2']};}}\n"
-        f"QSpinBox::up-button,QSpinBox::down-button{{background-color:transparent;"
-        f"border:none;width:18px;border-radius:4px;}}\n"
-        f"QSpinBox::up-button:hover,QSpinBox::down-button:hover{{"
-        f"background-color:{t['accent_dim']};}}\n"
+QLineEdit, QSpinBox, QDoubleSpinBox {{ background-color: {t['field']}; border: 1px solid {t['border']};
+    border-radius: 10px; padding: 6px 12px; color: {t['text']}; min-height: 36px;
+    selection-background-color: {t['accent']}; selection-color: {oa}; }}
+QLineEdit:focus, QSpinBox:focus, QDoubleSpinBox:focus {{ border: 1px solid {t['accent']}; }}
+QLineEdit:hover, QSpinBox:hover, QDoubleSpinBox:hover {{ border-color: {t['border2']}; }}
+QSpinBox::up-button, QSpinBox::down-button {{ background-color: transparent; border: none; width: 20px; border-radius: 4px; }}
+QSpinBox::up-button:hover, QSpinBox::down-button:hover {{ background-color: {t['accent_dim']}; }}
+QSpinBox::up-arrow {{ image: url({spin_up}); width: 12px; height: 12px; }}
+QSpinBox::down-arrow {{ image: url({arrow_dn}); width: 12px; height: 12px; }}
 
-        # ── Seznamy souborů (řádky jako karty) ─────────────────────────────────
-        f"QListWidget{{background-color:{t['card']};border:1px solid {t['border']};"
-        f"border-radius:16px;outline:none;padding:8px;}}\n"
-        f"QListWidget::item{{background-color:{t['field']};border:1px solid {t['border']};"
-        f"border-radius:12px;padding:11px 14px;margin:3px 2px;color:{t['text']};}}\n"
-        f"QListWidget::item:selected{{background-color:{t['accent_dim']};"
-        f"border:1px solid {t['accent']};color:{t['accent_text']};}}\n"
-        f"QListWidget::item:hover:!selected{{border-color:{t['border2']};"
-        f"background-color:{t['card2']};}}\n"
+QListWidget {{ background-color: {t['card']}; border: 1px solid {t['border']}; border-radius: 16px; outline: none; padding: 8px; }}
+QListWidget::item {{ background-color: {t['field']}; border: 1px solid {t['border']}; border-radius: 12px;
+    padding: 11px 14px; margin: 3px 2px; color: {t['text']}; }}
+QListWidget::item:selected {{ background-color: {t['accent_dim']}; border: 1px solid {t['accent']}; color: {t['accent_text']}; }}
+QListWidget::item:hover:!selected {{ border-color: {t['border2']}; background-color: {t['card2']}; }}
 
-        f"QProgressBar{{background-color:{t['field']};border:1px solid {t['border']};"
-        f"border-radius:7px;height:12px;text-align:center;color:transparent;}}\n"
-        f"QProgressBar::chunk{{background:qlineargradient(x1:0,y1:0,x2:1,y2:0,"
-        f"stop:0 {t['accent']},stop:1 {t['accent_h']});border-radius:6px;}}\n"
+QProgressBar {{ background-color: {t['field']}; border: 1px solid {t['border']}; border-radius: 7px; height: 12px;
+    text-align: center; color: transparent; }}
+QProgressBar::chunk {{ background: qlineargradient(x1:0,y1:0,x2:1,y2:0,stop:0 {t['accent']},stop:1 {t['accent2']}); border-radius: 6px; }}
 
-        f"QTextEdit,QPlainTextEdit{{background-color:{t['card']};border:1px solid {t['border']};"
-        f"border-radius:16px;color:{t['text2']};"
-        f"font-family:'JetBrains Mono','Fira Code','DejaVu Sans Mono','Consolas',monospace;"
-        f"font-size:12px;padding:10px 12px;selection-background-color:{t['accent']};"
-        f"selection-color:white;}}\n"
+QTextEdit, QPlainTextEdit {{ background-color: {t['card']}; border: 1px solid {t['border']}; border-radius: 16px;
+    color: {t['text2']}; font-family: "JetBrains Mono", "Fira Code", "DejaVu Sans Mono", "Consolas", monospace;
+    font-size: 12px; padding: 10px 12px; selection-background-color: {t['accent']}; selection-color: {oa}; }}
 
-        f"QCheckBox{{spacing:10px;color:{t['text']};}}\n"
-        f"QCheckBox::indicator{{width:18px;height:18px;border:1.5px solid {t['border2']};"
-        f"border-radius:6px;background-color:{t['field']};}}\n"
-        f"QCheckBox::indicator:hover{{border-color:{t['accent']};}}\n"
-        f"QCheckBox::indicator:checked{{background:{grad};border-color:{t['accent']};}}\n"
-        f"QRadioButton{{spacing:10px;color:{t['text']};}}\n"
+QCheckBox {{ spacing: 10px; color: {t['text']}; }}
+QCheckBox::indicator {{ width: 18px; height: 18px; border: 2px solid {t['muted']}; border-radius: 6px; background-color: {t['field']}; }}
+QCheckBox::indicator:hover {{ border-color: {t['accent']}; }}
+QCheckBox::indicator:checked {{ background: {g}; border-color: {t['accent']}; image: url({check}); }}
+QCheckBox::indicator:disabled {{ border-color: {t['border']}; background-color: {t['bg']}; }}
+QRadioButton {{ spacing: 10px; color: {t['text']}; }}
 
-        f"QTableWidget{{background-color:{t['card']};border:1px solid {t['border']};"
-        f"border-radius:14px;gridline-color:{t['border']};outline:none;}}\n"
-        f"QTableWidget::item{{padding:6px 10px;border:none;}}\n"
-        f"QTableWidget::item:selected{{background-color:{t['accent_dim']};"
-        f"color:{t['accent_text']};}}\n"
-        f"QHeaderView::section{{background-color:{t['card']};color:{t['muted']};"
-        f"border:none;border-bottom:1px solid {t['border']};padding:8px 10px;"
-        f"font-size:11px;font-weight:700;}}\n"
-        f"QHeaderView{{background-color:transparent;border-radius:10px;}}\n"
+QTableWidget {{ background-color: {t['card']}; border: 1px solid {t['border']}; border-radius: 14px;
+    gridline-color: {t['border']}; outline: none; alternate-background-color: {t['field']}; }}
+QTableWidget::item {{ padding: 6px 10px; border: none; }}
+QTableWidget::item:selected {{ background-color: {t['accent_dim']}; color: {t['accent_text']}; }}
+QHeaderView::section {{ background-color: {t['card']}; color: {t['muted']}; border: none;
+    border-bottom: 1px solid {t['border']}; padding: 8px 10px; font-size: 11px; font-weight: 700; }}
+QHeaderView {{ background-color: transparent; border-radius: 10px; }}
 
-        f"QSplitter::handle{{background-color:{t['border']};border-radius:3px;}}\n"
-        f"QSplitter::handle:hover{{background-color:{t['accent']};}}\n"
+QSplitter::handle {{ background-color: {t['border']}; border-radius: 3px; }}
+QSplitter::handle:hover {{ background-color: {t['accent']}; }}
 
-        f"QScrollBar:vertical{{background:transparent;width:8px;margin:2px;}}\n"
-        f"QScrollBar::handle:vertical{{background:{t['scroll_h']};border-radius:4px;min-height:28px;}}\n"
-        f"QScrollBar::handle:vertical:hover{{background:{t['accent']};}}\n"
-        f"QScrollBar::add-line:vertical,QScrollBar::sub-line:vertical{{height:0;}}\n"
-        f"QScrollBar:horizontal{{background:transparent;height:8px;margin:2px;}}\n"
-        f"QScrollBar::handle:horizontal{{background:{t['scroll_h']};border-radius:4px;min-width:28px;}}\n"
-        f"QScrollBar::handle:horizontal:hover{{background:{t['accent']};}}\n"
-        f"QScrollBar::add-line:horizontal,QScrollBar::sub-line:horizontal{{width:0;}}\n"
-        f"QScrollArea{{border:none;background:transparent;}}\n"
-        f"QSlider::groove:horizontal{{height:6px;background:{t['border2']};border-radius:3px;}}\n"
-        f"QSlider::sub-page:horizontal{{background:qlineargradient(x1:0,y1:0,x2:1,y2:0,stop:0 {t['accent']},stop:1 {t['accent_h']});border-radius:3px;}}\n"
-        f"QSlider::handle:horizontal{{background:white;border:3px solid {t['accent']};width:12px;height:12px;margin:-7px 0;border-radius:9px;}}\n"
+QScrollBar:vertical {{ background: transparent; width: 10px; margin: 2px; }}
+QScrollBar::handle:vertical {{ background: {t['scroll_h']}; border-radius: 4px; min-height: 30px; }}
+QScrollBar::handle:vertical:hover {{ background: {t['muted']}; }}
+QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {{ height: 0; }}
+QScrollBar:horizontal {{ background: transparent; height: 10px; margin: 2px; }}
+QScrollBar::handle:horizontal {{ background: {t['scroll_h']}; border-radius: 4px; min-width: 30px; }}
+QScrollBar::handle:horizontal:hover {{ background: {t['muted']}; }}
+QScrollBar::add-line:horizontal, QScrollBar::sub-line:horizontal {{ width: 0; }}
+QScrollBar::add-page, QScrollBar::sub-page {{ background: transparent; }}
+QScrollArea {{ border: none; background: transparent; }}
 
-        f"QLabel#title{{font-size:24px;font-weight:700;color:{t['text']};}}\n"
-        f"QLabel#subtitle{{font-size:13px;color:{t['muted']};}}\n"
-        f"QLabel#muted{{color:{t['muted']};font-size:12px;}}\n"
-        f"QLabel#ok{{color:{t['success']};font-weight:600;}}\n"
-        f"QLabel#err{{color:{t['error']};font-weight:600;}}\n"
-        f"QLabel#warn{{color:{t['warning']};font-weight:600;}}\n"
-        f"QLabel#badge{{background-color:{t['accent_dim']};color:{t['accent_text']};"
-        f"border-radius:9px;padding:2px 9px;font-size:11px;font-weight:700;}}\n"
-        f"QFrame#separator{{background-color:{t['border']};max-height:1px;min-height:1px;}}\n"
-        f"QToolTip{{background-color:{t['card']};color:{t['text']};"
-        f"border:1px solid {t['border2']};border-radius:8px;padding:5px 9px;font-size:12px;}}\n"
-    )
+QSlider::groove:horizontal {{ height: 5px; background: {t['border']}; border-radius: 2px; }}
+QSlider::sub-page:horizontal {{ background: qlineargradient(x1:0,y1:0,x2:1,y2:0,stop:0 {t['accent']},stop:1 {t['accent2']}); border-radius: 2px; }}
+QSlider::handle:horizontal {{ background: {t['text']}; width: 14px; height: 14px; margin: -5px 0; border-radius: 7px; }}
+QSlider::handle:horizontal:hover {{ background: {t['accent']}; }}
 
-STYLESHEET = build_stylesheet()
+QMenu {{ background-color: {t['card']}; border: 1px solid {t['border']}; border-radius: 10px; padding: 6px; }}
+QMenu::item {{ padding: 7px 22px 7px 12px; border-radius: 6px; }}
+QMenu::item:selected {{ background-color: {t['card2']}; }}
+QMenu::separator {{ height: 1px; background: {t['border']}; margin: 5px 8px; }}
+
+QLabel#title {{ font-size: 26px; font-weight: 700; color: {t['text']}; }}
+QLabel#subtitle {{ font-size: 13px; color: {t['muted']}; }}
+QLabel#muted {{ color: {t['muted']}; font-size: 12px; }}
+QLabel#ok {{ color: {t['success']}; font-weight: 600; }}
+QLabel#err {{ color: {t['error']}; font-weight: 600; }}
+QLabel#warn {{ color: {t['warning']}; font-weight: 600; }}
+QLabel#badge {{ background-color: {t['accent_dim']}; color: {t['accent_text']}; border-radius: 9px;
+    padding: 2px 9px; font-size: 11px; font-weight: 700; }}
+QFrame#separator {{ background-color: {t['border']}; max-height: 1px; min-height: 1px; }}
+QToolTip {{ background-color: {t['card2']}; color: {t['text']}; border: 1px solid {t['border']};
+    border-radius: 8px; padding: 6px 9px; font-size: 12px; }}
+"""
+
 
 
 # ══════════════════════════════════════════════════════════════════════════════
@@ -643,6 +746,32 @@ def save_custom_profiles(profiles: dict):
     except Exception:
         return False
 
+def _config_dir():
+    if platform.system() == "Windows":
+        base = Path(os.environ.get("APPDATA", Path.home())) / "MediaForge"
+    else:
+        base = Path(os.environ.get("XDG_CONFIG_HOME", str(Path.home() / ".config"))) / "MediaForge"
+    base.mkdir(parents=True, exist_ok=True)
+    return base
+
+def load_audio_profiles():
+    try:
+        p = _config_dir() / "audio_profiles.json"
+        if p.exists():
+            d = json.loads(p.read_text(encoding="utf-8"))
+            return d if isinstance(d, dict) else {}
+    except Exception:
+        pass
+    return {}
+
+def save_audio_profiles(profiles: dict):
+    try:
+        (_config_dir() / "audio_profiles.json").write_text(
+            json.dumps(profiles, ensure_ascii=False, indent=2), encoding="utf-8")
+        return True
+    except Exception:
+        return False
+
 def get_app_dir():
     if getattr(sys, "frozen", False):
         return Path(sys.executable).parent
@@ -696,7 +825,7 @@ def _make_fallback_icon():
 #  SIDEBAR  –  Fluent/Plasma styl s přepínačem témat
 # ══════════════════════════════════════════════════════════════════════════════
 
-APP_VERSION = "2.0"
+APP_VERSION = "2.5"
 APP_AUTHOR  = "Marek Chromý"
 
 MODULES = [
@@ -753,6 +882,49 @@ def paint_nav_icon(p, idx, x, y, size, color, width=1.8):
     p.restore()
 
 
+# Barevné dlaždice modulů (gradient jako v AudioForge) – stejné ve všech motivech
+NAV_TILES = [("#f43f5e", "#8b5cf6"),   # Video
+             ("#eab308", "#f97316"),   # Titulky
+             ("#0ea5e9", "#6366f1"),   # Audio
+             ("#f97316", "#f59e0b"),   # MP3 Batch
+             ("#a855f7", "#ec4899"),   # MKV Titulky
+             ("#38bdf8", "#2563eb")]   # Překlad
+
+
+def paint_tile(p, idx, x, y, size, radius=None):
+    """Zaoblená dlaždice s gradientem, leskem a bílou ikonou modulu."""
+    a, b = NAV_TILES[idx % len(NAV_TILES)]
+    r = radius if radius is not None else size * 0.28
+    g = QLinearGradient(x, y, x + size, y + size)
+    g.setColorAt(0, QColor(a)); g.setColorAt(1, QColor(b))
+    p.save()
+    p.setPen(Qt.PenStyle.NoPen)
+    p.setBrush(QBrush(g))
+    p.drawRoundedRect(QRectF(x, y, size, size), r, r)
+    # lesk na horní polovině
+    gloss = QPainterPath()
+    gloss.addRoundedRect(QRectF(x, y, size, size), r, r)
+    clip = QPainterPath(); clip.addRect(QRectF(x, y, size, size * 0.48))
+    p.setClipPath(gloss.intersected(clip))
+    p.setBrush(QColor(255, 255, 255, 36))
+    p.drawRect(QRectF(x, y, size, size * 0.48))
+    p.restore()
+    pad = size * 0.2
+    paint_nav_icon(p, idx, x + pad, y + pad, size - 2 * pad, "#ffffff", 2.0)
+
+
+def nav_tile_pixmap(idx, size=36):
+    dpr = 2
+    pm = QPixmap(size * dpr, size * dpr)
+    pm.setDevicePixelRatio(dpr)
+    pm.fill(Qt.GlobalColor.transparent)
+    p = QPainter(pm)
+    p.setRenderHint(QPainter.RenderHint.Antialiasing)
+    paint_tile(p, idx, 0, 0, size)
+    p.end()
+    return pm
+
+
 class SidebarButton(QPushButton):
     def __init__(self, emoji, label, tooltip, index, parent=None):
         super().__init__(parent)
@@ -761,10 +933,10 @@ class SidebarButton(QPushButton):
         self._active = False
         self.setToolTip(tooltip)
         self.setCheckable(True)
-        self.setFixedHeight(44)
+        self.setFixedHeight(46)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         self.setAttribute(Qt.WidgetAttribute.WA_Hover, True)
-        self.setStyleSheet('QPushButton{background:transparent;border:none;padding:0;min-height:44px;}')
+        self.setStyleSheet('QPushButton{background:transparent;border:none;padding:0;min-height:46px;}')
 
     def _refresh_style(self, active):
         self._active = active
@@ -788,59 +960,28 @@ class SidebarButton(QPushButton):
         w, h = self.width(), self.height()
         if self._active:
             p.setPen(Qt.PenStyle.NoPen)
-            p.setBrush(QColor(C["accent_dim"]))
-            p.drawRoundedRect(QRectF(0, 0, w, h), 11, 11)
+            p.setBrush(QColor(C["card2"]))
+            p.drawRoundedRect(QRectF(0, 0, w, h), 12, 12)
             p.setBrush(QColor(C["accent"]))
-            p.drawRoundedRect(QRectF(0, 11, 3.5, h - 22), 1.75, 1.75)
+            p.drawRoundedRect(QRectF(0, 12, 3.5, h - 24), 1.75, 1.75)
             col = C["accent_text"]
         elif self.underMouse():
             p.setPen(Qt.PenStyle.NoPen)
             p.setBrush(QColor(C["card2"]))
-            p.drawRoundedRect(QRectF(0, 0, w, h), 11, 11)
+            p.drawRoundedRect(QRectF(0, 0, w, h), 12, 12)
             col = C["text"]
         else:
             col = C["text2"]
-        paint_nav_icon(p, self.index, 14, (h - 20) / 2.0, 20, col)
+        paint_tile(p, self.index, 12, (h - 28) / 2.0, 28)
         f = QFont(self.font())
         f.setPixelSize(14)
         f.setWeight(QFont.Weight.DemiBold if self._active else QFont.Weight.Medium)
         p.setFont(f)
         p.setPen(QColor(col))
-        p.drawText(QRectF(46, 0, w - 52, h),
+        p.drawText(QRectF(52, 0, w - 58, h),
                    int(Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft),
                    self._label)
         p.end()
-
-
-class ThemeButton(QPushButton):
-    """Segment přepínače motivu (Tmavý / Šedý / Světlý)."""
-    def __init__(self, label, theme_key, parent=None):
-        super().__init__(parent)
-        self.theme_key = theme_key
-        self._name = {"dark": "Tmavý", "grey": "Šedý", "light": "Světlý"}[theme_key]
-        self.setText(self._name)
-        self.setFixedHeight(30)
-        self.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.setToolTip(self._name + " motiv")
-        self._active = False
-        self._style()
-
-    def _style(self):
-        if self._active:
-            self.setStyleSheet(
-                f"QPushButton{{background:{C['accent']};color:white;border:none;"
-                f"border-radius:8px;font-size:12px;font-weight:700;padding:0 4px;min-height:30px;}}"
-            )
-        else:
-            self.setStyleSheet(
-                f"QPushButton{{background:transparent;color:{C['text2']};border:none;"
-                f"border-radius:8px;font-size:12px;font-weight:500;padding:0 4px;min-height:30px;}}"
-                f"QPushButton:hover{{color:{C['accent_text']};background:transparent;}}"
-            )
-
-    def set_active(self, active):
-        self._active = active
-        self._style()
 
 
 class Sidebar(QWidget):
@@ -908,20 +1049,16 @@ class Sidebar(QWidget):
         tl = QVBoxLayout(theme_card)
         tl.setContentsMargins(12, 10, 12, 12)
         tl.setSpacing(8)
-        self.theme_title_lbl = QLabel("MOTIV")
+        self.theme_title_lbl = QLabel("VZHLED")
         tl.addWidget(self.theme_title_lbl)
-        seg = QFrame()
-        seg.setObjectName("segwrap")
-        sl = QHBoxLayout(seg)
-        sl.setContentsMargins(3, 3, 3, 3)
-        sl.setSpacing(2)
-        self.theme_btns = {}
-        for key in ("dark", "grey", "light"):
-            tb = ThemeButton("", key)
-            tb.clicked.connect(lambda _, k=key: self._change_theme(k))
-            sl.addWidget(tb)
-            self.theme_btns[key] = tb
-        tl.addWidget(seg)
+        self.theme_btns = {}              # kompatibilita (dřív segmenty)
+        self.theme_combo = QComboBox()
+        self.theme_combo.setToolTip("Vzhled aplikace – tmavý, šedý, světlý, Mušle, Retro 97, Jantar, Neon")
+        for key, name in THEME_NAMES.items():
+            self.theme_combo.addItem(name, key)
+        self.theme_combo.currentIndexChanged.connect(
+            lambda i: self._change_theme(self.theme_combo.itemData(i)))
+        tl.addWidget(self.theme_combo)
         lay.addWidget(theme_card)
         lay.addSpacing(10)
 
@@ -955,12 +1092,12 @@ class Sidebar(QWidget):
         p = QPainter(pm)
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
         g = QLinearGradient(0, 0, S, S)
-        g.setColorAt(0, QColor(C["accent_h"]))
-        g.setColorAt(1, QColor(C["accent"]))
+        g.setColorAt(0, QColor(C["accent"]))
+        g.setColorAt(1, QColor(C["accent2"]))
         p.setPen(Qt.PenStyle.NoPen)
         p.setBrush(QBrush(g))
         p.drawRoundedRect(QRectF(0, 0, S, S), 12, 12)
-        paint_nav_icon(p, 0, 9, 9, 22, "#ffffff", 2.0)
+        paint_nav_icon(p, 0, 9, 9, 22, C["on_accent"], 2.0)
         p.end()
         self.icon_lbl.setPixmap(pm)
 
@@ -1008,13 +1145,17 @@ class Sidebar(QWidget):
         self.module_selected.emit(idx)
 
     def _change_theme(self, key):
+        if not key:
+            return
         self._active_theme = key
         self.theme_changed.emit(key)
-        self._update_theme_btns()
 
     def _update_theme_btns(self):
-        for key, btn in self.theme_btns.items():
-            btn.set_active(key == self._active_theme)
+        i = self.theme_combo.findData(self._active_theme)
+        if i >= 0 and i != self.theme_combo.currentIndex():
+            self.theme_combo.blockSignals(True)
+            self.theme_combo.setCurrentIndex(i)
+            self.theme_combo.blockSignals(False)
 
     def set_ffmpeg(self, ok, gpu_info=""):
         self._ff_ok, self._ff_info = ok, gpu_info
@@ -1173,19 +1314,28 @@ def polish_ui(root):
 
 
 def page_header(title, subtitle=""):
-    """Hlavička stránky: velký nadpis + podtitulek, bez pozadí."""
+    """Hlavička stránky: barevná dlaždice modulu + velký nadpis + podtitulek."""
+    idx = next((i for i, m in enumerate(MODULES) if title.lstrip().startswith(m[0])), None)
     w = QWidget()
     w.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Fixed)
-    lay = QVBoxLayout(w)
-    lay.setContentsMargins(28, 22, 28, 10)
-    lay.setSpacing(2)
+    row = QHBoxLayout(w)
+    row.setContentsMargins(28, 22, 28, 10)
+    row.setSpacing(16)
+    if idx is not None:
+        ic = QLabel()
+        ic.setPixmap(nav_tile_pixmap(idx, 46))
+        ic.setFixedSize(46, 46)
+        row.addWidget(ic, 0, Qt.AlignmentFlag.AlignVCenter)
+    col = QVBoxLayout()
+    col.setSpacing(2)
     t = QLabel(strip_emoji(title))
     t.setObjectName("title")
-    lay.addWidget(t)
+    col.addWidget(t)
     if subtitle:
-        s = QLabel(subtitle.strip(" •"))
-        s.setObjectName("subtitle")
-        lay.addWidget(s)
+        sub = QLabel(subtitle.strip(" •"))
+        sub.setObjectName("subtitle")
+        col.addWidget(sub)
+    row.addLayout(col, 1)
     return w
 
 
@@ -2258,6 +2408,30 @@ AUDIO_EXT  = {"MP3":".mp3","WAV":".wav","FLAC":".flac","OGG":".ogg",
               "AAC":".aac","M4A":".m4a","OPUS":".opus","WMA":".wma"}
 
 
+# ── Audio profily ─────────────────────────────────────────────────────────────
+AUDIO_PROFILES = {
+    "— Vlastní nastavení —": None,
+    "📱 Mobil / úsporný  (MP3 128k)": {
+        "fmt": "MP3", "br": "128k", "sr": "44100", "ch": "Stereo", "vbr": False, "vbr_q": 4},
+    "🎧 Standard  (MP3 192k)": {
+        "fmt": "MP3", "br": "192k", "sr": "44100", "ch": "Stereo", "vbr": False, "vbr_q": 4},
+    "💿 Vysoká kvalita  (MP3 320k)": {
+        "fmt": "MP3", "br": "320k", "sr": "44100", "ch": "Stereo", "vbr": False, "vbr_q": 4},
+    "🎚 MP3 VBR V0  (nejlepší proměnný)": {
+        "fmt": "MP3", "br": "320k", "sr": "44100", "ch": "Stereo", "vbr": True, "vbr_q": 0},
+    "🗄 Archiv bez ztrát  (FLAC)": {
+        "fmt": "FLAC", "br": "192k", "sr": "44100", "ch": "Stereo", "vbr": False, "vbr_q": 4},
+    "🎼 Studio  (WAV 48 kHz)": {
+        "fmt": "WAV", "br": "192k", "sr": "48000", "ch": "Stereo", "vbr": False, "vbr_q": 4},
+    "🚗 Auto / Apple  (M4A AAC 256k)": {
+        "fmt": "M4A", "br": "256k", "sr": "44100", "ch": "Stereo", "vbr": False, "vbr_q": 4},
+    "🎙 Podcast / řeč  (OPUS 64k mono)": {
+        "fmt": "OPUS", "br": "64k", "sr": "48000", "ch": "Mono", "vbr": False, "vbr_q": 4},
+    "📻 Open formát  (OGG Vorbis 160k)": {
+        "fmt": "OGG", "br": "160k", "sr": "44100", "ch": "Stereo", "vbr": False, "vbr_q": 4},
+}
+
+
 class AudioWorker(QThread):
     progress  = pyqtSignal(int, int)
     file_done = pyqtSignal(str, bool)
@@ -2269,7 +2443,7 @@ class AudioWorker(QThread):
         self.bitrate=bitrate; self.sr=sr; self.ch=ch
         self.ffmpeg=ffmpeg; self._cancel=False
         self.vbr=vbr; self.vbr_q=vbr_q
-        self.errors=[]
+        self.errors=[]; self.outputs=[]
 
     def cancel(self): self._cancel=True
 
@@ -2289,6 +2463,18 @@ class AudioWorker(QThread):
             sr = self.sr
             if f == "OPUS" and str(sr) not in ("48000", "24000", "16000", "12000", "8000"):
                 sr = "48000"   # libopus nepodporuje např. 44100 Hz
+            if FFPROBE:
+                try:
+                    pr = subprocess.run([FFPROBE, "-v", "error", "-select_streams", "a",
+                                         "-show_entries", "stream=index", "-of", "csv=p=0", src],
+                                        capture_output=True, text=True, timeout=30)
+                    if pr.returncode == 0 and not pr.stdout.strip():
+                        failed += 1
+                        self.errors.append(f"{Path(src).name}: soubor neobsahuje zvukovou stopu")
+                        self.file_done.emit(Path(src).name, False)
+                        continue
+                except Exception:
+                    pass   # ffprobe selhal → necháme rozhodnout ffmpeg
             cmd = [self.ffmpeg, "-y", "-i", src]
             if Path(src).suffix.lower() in VIDEO_EXTS:
                 cmd += ["-vn"]   # ze zdrojového videa jen zvuk; u audia zůstává obálka alba
@@ -2324,7 +2510,7 @@ class AudioWorker(QThread):
             cmd.append(dst)
             try:
                 r = subprocess.run(cmd, capture_output=True, text=True, timeout=300)
-                if r.returncode == 0: ok+=1; self.file_done.emit(Path(src).name, True)
+                if r.returncode == 0: ok+=1; self.outputs.append(dst); self.file_done.emit(Path(src).name, True)
                 else:
                     failed+=1
                     lines = [l for l in (r.stderr or "").strip().splitlines() if l.strip()]
@@ -2335,6 +2521,114 @@ class AudioWorker(QThread):
                 self.file_done.emit(Path(src).name, False)
         self.all_done.emit(ok, failed)
 
+
+
+class ID3LookupWorker(QThread):
+    """Doplní tagy (interpret, název, album, rok) z MusicBrainz nebo Last.fm.
+    Údaje bere z existujících tagů, jinak z názvu souboru ve tvaru „Interpret - Název“."""
+    result   = pyqtSignal(str, str, str)   # název souboru, "ok"/"fail", popis
+    finished = pyqtSignal(int, int)        # tagováno, nenalezeno
+
+    UA = "MediaForge/%s ( https://github.com/krovak1/mediaforge )" % APP_VERSION
+
+    def __init__(self, files, source, lastfm_key=""):
+        super().__init__()
+        self.files = list(files); self.source = source
+        self.lastfm_key = lastfm_key; self._cancel = False
+
+    def cancel(self): self._cancel = True
+
+    @staticmethod
+    def guess(path):
+        """(interpret, název) z tagů nebo z názvu souboru."""
+        artist = title = ""
+        try:
+            import mutagen
+            t = mutagen.File(path, easy=True)
+            if t:
+                artist = (t.get("artist") or [""])[0]
+                title  = (t.get("title") or [""])[0]
+        except Exception:
+            pass
+        if not title:
+            stem = re.sub(r"^\s*\d{1,3}\s*[-._)]\s*", "", Path(path).stem)   # „01 - “
+            if " - " in stem:
+                a, t2 = stem.split(" - ", 1)
+                artist = artist or a.strip(); title = t2.strip()
+            else:
+                title = stem.strip()
+        return artist.strip(), title.strip()
+
+    def _get_json(self, url):
+        import urllib.request
+        req = urllib.request.Request(url, headers={"User-Agent": self.UA})
+        with urllib.request.urlopen(req, timeout=15) as r:
+            return json.loads(r.read().decode("utf-8"))
+
+    def _musicbrainz(self, artist, title):
+        import urllib.parse
+        q = f'recording:"{title}"' + (f' AND artist:"{artist}"' if artist else "")
+        d = self._get_json("https://musicbrainz.org/ws/2/recording?" +
+                           urllib.parse.urlencode({"query": q, "fmt": "json", "limit": 1}))
+        recs = d.get("recordings") or []
+        if not recs:
+            return None
+        r = recs[0]
+        rel = (r.get("releases") or [{}])[0]
+        return {"title": r.get("title", title),
+                "artist": ((r.get("artist-credit") or [{}])[0]).get("name", artist),
+                "album": rel.get("title", ""),
+                "date": (rel.get("date") or "")[:4]}
+
+    def _lastfm(self, artist, title):
+        import urllib.parse
+        base = "https://ws.audioscrobbler.com/2.0/?"
+        d = self._get_json(base + urllib.parse.urlencode({
+            "method": "track.search", "track": title, "artist": artist,
+            "api_key": self.lastfm_key, "format": "json", "limit": 1}))
+        m = (((d.get("results") or {}).get("trackmatches") or {}).get("track")) or []
+        if not m:
+            return None
+        a, t = m[0].get("artist", artist), m[0].get("name", title)
+        info = {"title": t, "artist": a, "album": "", "date": ""}
+        try:
+            i = self._get_json(base + urllib.parse.urlencode({
+                "method": "track.getInfo", "track": t, "artist": a,
+                "api_key": self.lastfm_key, "format": "json"}))
+            info["album"] = ((i.get("track") or {}).get("album") or {}).get("title", "")
+        except Exception:
+            pass
+        return info
+
+    def run(self):
+        ok = fail = 0
+        for path in self.files:
+            if self._cancel: break
+            name = Path(path).name
+            try:
+                artist, title = self.guess(path)
+                if not title:
+                    raise ValueError("nelze určit název skladby")
+                info = (self._lastfm if self.source == "Last.fm" else self._musicbrainz)(artist, title)
+                if not info:
+                    fail += 1; self.result.emit(name, "fail", "nenalezeno"); continue
+                import mutagen
+                t = mutagen.File(path, easy=True)
+                if t is None:
+                    raise ValueError("formát nepodporuje tagy")
+                if t.tags is None:
+                    t.add_tags()
+                for k in ("artist", "title", "album", "date"):
+                    if info.get(k):
+                        t[k] = info[k]
+                t.save()
+                ok += 1
+                self.result.emit(name, "ok", " – ".join(x for x in (info["artist"], info["title"], info["album"]) if x))
+            except Exception as ex:
+                fail += 1; self.result.emit(name, "fail", str(ex)[:120])
+            if self.source != "Last.fm":
+                time.sleep(1.1)    # MusicBrainz: max. 1 dotaz za sekundu
+        self.finished.emit(ok, fail)
 
 
 # ══════════════════════════════════════════════════════════════════════════════
@@ -2682,7 +2976,169 @@ class SubtitleBurnWorker(QThread):
         self.all_done.emit()
 
 
-class SubtitleBurnPage(QWidget):
+class ThreadSafeUI(QWidget):
+    """Základ stránky, která spouští práci ve vlákně: self._ui(funkce, argumenty…) provede
+    volání bezpečně v GUI vlákně (Qt widgety se z jiných vláken měnit nesmí)."""
+    ui_call = pyqtSignal(object)
+
+    def __init__(self):
+        super().__init__()
+        self.ui_call.connect(self._ui_exec)
+
+    def _ui(self, fn, *args):
+        self.ui_call.emit(functools.partial(fn, *args))
+
+    def _ui_exec(self, call):
+        try:
+            call()
+        except RuntimeError:     # widget mezitím zanikl (zavřené okno)
+            pass
+
+
+class FrameGrabWorker(QThread):
+    """Vytáhne jeden snímek z videa na pozadí náhledu titulků."""
+    done = pyqtSignal(str)
+
+    def __init__(self, video, ffmpeg):
+        super().__init__()
+        self.video, self.ffmpeg = video, ffmpeg
+
+    def run(self):
+        import tempfile
+        out = os.path.join(tempfile.gettempdir(), f"mf_frame_{os.getpid()}.png")
+        for ss in ("20", "3", "0"):
+            try:
+                if os.path.exists(out):
+                    os.remove(out)
+                subprocess.run([self.ffmpeg, "-y", "-ss", ss, "-i", self.video, "-frames:v", "1",
+                                "-vf", "scale=960:-2", out],
+                               capture_output=True, timeout=25)
+                if os.path.exists(out) and os.path.getsize(out) > 0:
+                    self.done.emit(out); return
+            except Exception:
+                pass
+        self.done.emit("")
+
+
+class SubtitlePreview(QWidget):
+    """Náhled titulků na snímku 16:9. Velikost písma, obrys, stín i okraje se počítají
+    v jednotkách 1080p (stejně jako ASS soubor, který se vypaluje), takže náhled
+    odpovídá výsledku na videu 720p, 1080p i 4K."""
+    RES = {"720p": 720, "1080p": 1080, "4K": 2160}
+
+    def __init__(self):
+        super().__init__()
+        self.setMinimumHeight(190)
+        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
+        self.style_d = {}
+        self.text = "Ukázkový titulek\nna dvou řádcích"
+        self.res = "1080p"
+        self.bg = None
+
+    def sizeHint(self):
+        return QSize(420, 240)
+
+    def hasHeightForWidth(self):
+        return True
+
+    def heightForWidth(self, w):
+        return int(w * 9 / 16)
+
+    def set_style(self, d):
+        self.style_d = d; self.update()
+
+    def set_res(self, r):
+        self.res = r; self.update()
+
+    def set_frame(self, path):
+        self.bg = QPixmap(path) if path else None
+        self.update()
+
+    def set_text(self, t):
+        self.text = t or "Ukázkový titulek\nna dvou řádcích"; self.update()
+
+    def _backdrop(self, p, r):
+        if self.bg is not None and not self.bg.isNull():
+            pm = self.bg.scaled(int(r.width()), int(r.height()), Qt.AspectRatioMode.KeepAspectRatioByExpanding,
+                                Qt.TransformationMode.SmoothTransformation)
+            p.drawPixmap(int(r.x()), int(r.y()), pm, int((pm.width() - r.width()) / 2),
+                         int((pm.height() - r.height()) / 2), int(r.width()), int(r.height()))
+            return
+        g = QLinearGradient(r.topLeft(), r.bottomLeft())      # zástupná „scéna“
+        g.setColorAt(0, QColor("#3b6a9c")); g.setColorAt(.62, QColor("#9ec1d9")); g.setColorAt(.621, QColor("#3d5a3a"))
+        g.setColorAt(1, QColor("#1f2f1d"))
+        p.fillRect(r, QBrush(g))
+        p.setPen(Qt.PenStyle.NoPen); p.setBrush(QColor(255, 255, 255, 60))
+        p.drawEllipse(QPointF(r.x() + r.width() * .72, r.y() + r.height() * .2), r.width() * .07, r.width() * .07)
+        path = QPainterPath(); path.moveTo(r.x(), r.y() + r.height() * .66)
+        path.cubicTo(r.x() + r.width() * .25, r.y() + r.height() * .5, r.x() + r.width() * .5, r.y() + r.height() * .7,
+                     r.right(), r.y() + r.height() * .55)
+        path.lineTo(r.right(), r.bottom()); path.lineTo(r.x(), r.bottom()); path.closeSubpath()
+        p.setBrush(QColor("#2d4a2b")); p.drawPath(path)
+
+    def paintEvent(self, e):
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        p.setRenderHint(QPainter.RenderHint.TextAntialiasing)
+        w = self.width(); h = min(self.height(), int(w * 9 / 16)); w = int(h * 16 / 9)
+        r = QRectF((self.width() - w) / 2, 0, w, h)
+        clip = QPainterPath(); clip.addRoundedRect(r, 12, 12)
+        p.setClipPath(clip)
+        self._backdrop(p, r)
+        s = self.style_d
+        k = r.height() / 1080.0                      # 1 jednotka ASS (1080p) → pixely náhledu
+        size = max(1.0, float(s.get("fontsize", 54))) * k
+        f = QFont(s.get("font", "Arial"))
+        f.setPixelSize(max(1, int(round(size))))
+        f.setBold(bool(s.get("bold"))); f.setItalic(bool(s.get("italic")))
+        fm = QFontMetricsF(f)
+        lines = [l for l in self.text.split("\n") if l.strip()][:3] or [" "]
+        lh = fm.lineSpacing()
+        total = lh * len(lines)
+        align = s.get("alignment", "Dole (střed)")
+        mv = float(s.get("margin_v", 20)) * k
+        if align.startswith("Nahoře"):
+            top = r.top() + mv
+        elif align == "Uprostřed":
+            top = r.center().y() - total / 2
+        else:
+            top = r.bottom() - mv - total
+        outline = float(s.get("outline", 2)) * k
+        shadow = float(s.get("shadow", 1)) * k
+        col = QColor(s.get("color", "#ffffff")); ocol = QColor(s.get("outline_color", "#000000"))
+        side = 10 / 1920.0 * r.width()
+        for i, line in enumerate(lines):
+            tw = fm.horizontalAdvance(line)
+            if "vlevo" in align:
+                x = r.left() + side
+            elif "vpravo" in align:
+                x = r.right() - side - tw
+            else:
+                x = r.center().x() - tw / 2
+            y = top + i * lh + fm.ascent()
+            path = QPainterPath(); path.addText(QPointF(x, y), f, line)
+            if shadow > 0:
+                p.save(); p.translate(shadow, shadow); p.setPen(Qt.PenStyle.NoPen)
+                p.setBrush(QColor(0, 0, 0, 150)); p.drawPath(path); p.restore()
+            if outline > 0:
+                pen = QPen(ocol, outline * 2); pen.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
+                p.setPen(pen); p.setBrush(Qt.BrushStyle.NoBrush); p.drawPath(path)
+            p.setPen(Qt.PenStyle.NoPen); p.setBrush(col); p.drawPath(path)
+        # popisek rozlišení
+        p.setClipping(False)
+        px = int(round(float(s.get("fontsize", 54)) / 1080.0 * self.RES.get(self.res, 1080)))
+        tag = f"{self.res}  ·  písmo {px} px"
+        tf = QFont(self.font()); tf.setPixelSize(11); tf.setWeight(QFont.Weight.DemiBold); p.setFont(tf)
+        tw = QFontMetricsF(tf).horizontalAdvance(tag) + 16
+        badge = QRectF(r.right() - tw - 8, r.top() + 8, tw, 20)
+        p.setPen(Qt.PenStyle.NoPen); p.setBrush(QColor(0, 0, 0, 150)); p.drawRoundedRect(badge, 10, 10)
+        p.setPen(QColor("#ffffff")); p.drawText(badge, int(Qt.AlignmentFlag.AlignCenter), tag)
+        p.setPen(QPen(QColor(C["border"]), 1)); p.setBrush(Qt.BrushStyle.NoBrush)
+        p.drawRoundedRect(r.adjusted(.5, .5, -.5, -.5), 12, 12)
+        p.end()
+
+
+class SubtitleBurnPage(ThreadSafeUI):
     def __init__(self):
         super().__init__()
         self.video_files = []   # [(video_path, subtitle_path)]
@@ -2805,6 +3261,26 @@ class SubtitleBurnPage(QWidget):
         right.setSpacing(8)
         right.setAlignment(Qt.AlignmentFlag.AlignTop)
 
+        # Náhled titulků na snímku 720p / 1080p / 4K
+        grp_prev = QGroupBox("Náhled")
+        gv = QVBoxLayout(grp_prev); gv.setContentsMargins(10, 12, 10, 10); gv.setSpacing(8)
+        self.preview = SubtitlePreview()
+        gv.addWidget(self.preview)
+        res_row = QHBoxLayout(); res_row.setSpacing(6)
+        self._res_btns = {}
+        for rname in ("720p", "1080p", "4K"):
+            rb = QPushButton(rname); rb.setObjectName("pill"); rb.setCheckable(False)
+            rb.clicked.connect(lambda _=False, r=rname: self._set_preview_res(r))
+            res_row.addWidget(rb); self._res_btns[rname] = rb
+        res_row.addStretch()
+        self.btn_frame = QPushButton("Snímek z videa")
+        self.btn_frame.setObjectName("pill")
+        self.btn_frame.setToolTip("Použije jako pozadí náhledu snímek z vybraného videa v seznamu")
+        self.btn_frame.clicked.connect(self._grab_preview_frame)
+        res_row.addWidget(self.btn_frame)
+        gv.addLayout(res_row)
+        right.addWidget(grp_prev)
+
         # Styl písma
         grp_font = QGroupBox("Styl písma")
         gf = QGridLayout(grp_font)
@@ -2827,18 +3303,19 @@ class SubtitleBurnPage(QWidget):
 
         # Velikost
         self.spin_size = QSpinBox()
-        self.spin_size.setRange(8, 120); self.spin_size.setValue(24)
-        self.spin_size.setToolTip("Velikost písma v bodech")
+        self.spin_size.setRange(8, 120); self.spin_size.setValue(54)
+        self.spin_size.setToolTip("Velikost písma v jednotkách 1080p (54 ≈ 5 % výšky obrazu)")
+        self.spin_size.setVisible(False)         # zdroj hodnoty; uživatel ovládá posuvník / předvolby
 
         # Barva textu
         self.btn_color = QPushButton("⬤  Bílá")
-        self.btn_color.setStyleSheet("color: white; background: #333; border: 1px solid #555;")
+        self.btn_color.setStyleSheet("color:black;background:#ffffff;border:1px solid #888;")
         self._font_color = "#ffffff"
         self.btn_color.clicked.connect(lambda: self._pick_color("font"))
 
         # Barva obrysu
         self.btn_outline_color = QPushButton("⬤  Černá")
-        self.btn_outline_color.setStyleSheet("color: black; background: #222; border: 1px solid #555;")
+        self.btn_outline_color.setStyleSheet("color:white;background:#000000;border:1px solid #888;")
         self._outline_color = "#000000"
         self.btn_outline_color.clicked.connect(lambda: self._pick_color("outline"))
 
@@ -2860,7 +3337,22 @@ class SubtitleBurnPage(QWidget):
         bold_w = QWidget(); bold_w.setLayout(bold_row)
 
         frow("Font:", self.combo_font, 0)
-        frow("Velikost (pt):", self.spin_size, 1)
+        # Velikost: předvolby + posuvník v % výšky obrazu (bez zadávání čísel jako 60+)
+        size_box = QWidget(); sb = QVBoxLayout(size_box); sb.setContentsMargins(0,0,0,0); sb.setSpacing(6)
+        pre_row = QHBoxLayout(); pre_row.setSpacing(6)
+        for label, pct in (("Malé", 4), ("Střední", 5), ("Velké", 6), ("Velmi velké", 8)):
+            b = QPushButton(label); b.setObjectName("pill")
+            b.clicked.connect(lambda _=False, v=round(pct * 10.8): self.spin_size.setValue(v))
+            pre_row.addWidget(b)
+        pre_row.addStretch()
+        sb.addLayout(pre_row)
+        self.size_slider = QSlider(Qt.Orientation.Horizontal)
+        self.size_slider.setRange(20, 120); self.size_slider.setValue(self.spin_size.value())
+        self.size_info = QLabel(); self.size_info.setObjectName("muted"); self.size_info.setWordWrap(True)
+        self.size_slider.valueChanged.connect(self.spin_size.setValue)
+        self.spin_size.valueChanged.connect(self._on_size_changed)
+        sb.addWidget(self.size_slider); sb.addWidget(self.size_info)
+        frow("Velikost:", size_box, 1)
         frow("Barva textu:", self.btn_color, 2)
         frow("Barva obrysu:", self.btn_outline_color, 3)
         frow("Tloušťka obrysu:", self.spin_outline, 4)
@@ -2889,8 +3381,19 @@ class SubtitleBurnPage(QWidget):
         self.spin_margin_v.setToolTip("Svislý okraj od okraje obrazu (px)")
 
         prow("Zarovnání:", self.combo_align, 0)
-        prow("Svislý okraj (px):", self.spin_margin_v, 1)
+        prow("Svislý okraj (px @1080p):", self.spin_margin_v, 1)
         right.addWidget(grp_pos)
+
+        # Živý náhled: jakákoli změna stylu se hned promítne
+        for sig in (self.combo_font.currentTextChanged, self.spin_size.valueChanged,
+                    self.spin_outline.valueChanged, self.spin_shadow.valueChanged,
+                    self.chk_bold.toggled, self.chk_italic.toggled,
+                    self.combo_align.currentTextChanged, self.spin_margin_v.valueChanged):
+            sig.connect(lambda *_: self._refresh_preview())
+        self._frame_worker = None
+        self.pair_table.currentCellChanged.connect(lambda r, *_: self._on_pair_selected(r))
+        self._on_size_changed(self.spin_size.value())
+        self._set_preview_res("1080p")
 
         # ── GPU akcelerace ────────────────────────────────────────────────────
         grp_gpu = QGroupBox("GPU akcelerace")
@@ -3235,6 +3738,65 @@ class SubtitleBurnPage(QWidget):
                     self.sub_combo_gpu.setCurrentIndex(i); break
 
     # ── Výběr barvy ──────────────────────────────────────────────────────────
+    # ── Náhled titulků ───────────────────────────────────────────────────
+    def _on_size_changed(self, v):
+        if self.size_slider.value() != v:
+            self.size_slider.blockSignals(True); self.size_slider.setValue(v); self.size_slider.blockSignals(False)
+        pct = v / 10.8
+        self.size_info.setText(f"{pct:.1f} % výšky obrazu  ·  720p: {round(v / 1080 * 720)} px  ·  "
+                               f"1080p: {v} px  ·  4K: {round(v * 2)} px")
+        self._refresh_preview()
+
+    def _preview_style(self):
+        return {"font": self.combo_font.currentText(), "fontsize": self.spin_size.value(),
+                "color": self._font_color, "outline_color": self._outline_color,
+                "outline": self.spin_outline.value(), "shadow": self.spin_shadow.value(),
+                "bold": self.chk_bold.isChecked(), "italic": self.chk_italic.isChecked(),
+                "alignment": self.combo_align.currentText(), "margin_v": self.spin_margin_v.value()}
+
+    def _refresh_preview(self):
+        if hasattr(self, "preview"):
+            self.preview.set_style(self._preview_style())
+
+    def _set_preview_res(self, r):
+        self.preview.set_res(r)
+        for name, b in self._res_btns.items():
+            b.setObjectName("pill_active" if name == r else "pill")
+            b.style().unpolish(b); b.style().polish(b)
+
+    def _on_pair_selected(self, row):
+        if 0 <= row < len(self.video_files):
+            video, sub = self.video_files[row]
+            self.preview.set_text(self._sample_text(sub))
+            self._grab_preview_frame()
+
+    @staticmethod
+    def _sample_text(sub_path):
+        """Ukázka: první delší řádek titulků ze souboru (jinak výchozí text)."""
+        try:
+            with open(sub_path, encoding="utf-8", errors="replace") as f:
+                blocks = re.split(r"\r?\n\r?\n", f.read().strip())
+            for b in blocks[2:] + blocks[:2]:
+                ls = [l.strip() for l in b.splitlines() if l.strip() and "-->" not in l and not l.strip().isdigit()]
+                ls = [re.sub(r"<[^>]+>|\{[^}]*\}", "", l) for l in ls]
+                if ls and len(" ".join(ls)) > 8:
+                    return "\n".join(ls[:2])
+        except Exception:
+            pass
+        return ""
+
+    def _grab_preview_frame(self):
+        row = self.pair_table.currentRow()
+        if row < 0 and self.video_files:
+            row = 0
+        if not (0 <= row < len(self.video_files)) or not FFMPEG:
+            return
+        if self._frame_worker is not None and self._frame_worker.isRunning():
+            return
+        self._frame_worker = FrameGrabWorker(self.video_files[row][0], FFMPEG)
+        self._frame_worker.done.connect(self.preview.set_frame)
+        self._frame_worker.start()
+
     def _pick_color(self, target):
         from PyQt6.QtWidgets import QColorDialog
         from PyQt6.QtGui import QColor
@@ -3256,6 +3818,7 @@ class SubtitleBurnPage(QWidget):
             fg = "black" if lum > 128 else "white"
             self.btn_outline_color.setStyleSheet(
                 f"color:{fg};background:{hex_c};border:1px solid #555;")
+        self._refresh_preview()
 
     def _load_from_video_settings(self):
         """Načte veškerá video nastavení z VideoPage."""
@@ -3728,16 +4291,16 @@ class SubtitleBurnPage(QWidget):
             for video in videos:
                 stem  = _Path(video).stem
                 fname = _Path(video).name
-                self.log_box.append(f"  🔍 {fname}")
+                self._ui(self.log_box.append, f"  🔍 {fname}")
                 dest = str(_Path(video).parent / (stem + f"_{lang}.srt"))
                 raw  = None
 
                 # 1. Zkus subdl.com
                 try:
                     raw = _fetch_subdl(stem, lang)
-                    if raw: self.log_box.append(f"    ✅ subdl.com")
+                    if raw: self._ui(self.log_box.append, f"    ✅ subdl.com")
                 except Exception as e:
-                    self.log_box.append(f"    ⚠ subdl: {e}")
+                    self._ui(self.log_box.append, f"    ⚠ subdl: {e}")
 
                 # 2. Fallback: OpenSubtitles XML-RPC
                 if not raw:
@@ -3746,15 +4309,15 @@ class SubtitleBurnPage(QWidget):
                         lang3 = {"cs":"cze","sk":"slo","en":"eng","de":"ger",
                                  "fr":"fre","pl":"pol","hu":"hun","ro":"rum"}.get(lang, lang)
                         raw = _fetch_opensubtitles_xmlrpc(stem, lang3)
-                        if raw: self.log_box.append(f"    ✅ OpenSubtitles")
+                        if raw: self._ui(self.log_box.append, f"    ✅ OpenSubtitles")
                     except Exception as e:
-                        self.log_box.append(f"    ⚠ OpenSubtitles: {e}")
+                        self._ui(self.log_box.append, f"    ⚠ OpenSubtitles: {e}")
 
                 if raw:
                     with open(dest,"wb") as f: f.write(raw)
-                    self._append_pair(video, dest)
+                    self._ui(self._append_pair, video, dest)
                 else:
-                    self.log_box.append(f"    ❌ Nenalezeno na žádném zdroji")
+                    self._ui(self.log_box.append, f"    ❌ Nenalezeno na žádném zdroji")
 
         t = threading.Thread(target=_search_and_download, daemon=True)
         t.start()
@@ -3806,28 +4369,28 @@ class SubtitleBurnPage(QWidget):
             except Exception: return raw
 
         def _run():
-            self.log_box.append(f"Stahuji titulky ({lang}) pro {len(videos)} videí…")
+            self._ui(self.log_box.append, f"Stahuji titulky ({lang}) pro {len(videos)} videí…")
             for vpath in videos:
                 stem = Path(vpath).stem
-                self.log_box.append(f"  🔍 {Path(vpath).name}")
+                self._ui(self.log_box.append, f"  🔍 {Path(vpath).name}")
                 dest = str(Path(vpath).parent / (stem + f"_{lang}.srt"))
                 raw  = None
                 try:
                     raw = _fetch_subdl(stem, lang)
-                    if raw: self.log_box.append("    ✅ subdl.com")
+                    if raw: self._ui(self.log_box.append, "    ✅ subdl.com")
                 except Exception as e:
-                    self.log_box.append(f"    ⚠ subdl: {e}")
+                    self._ui(self.log_box.append, f"    ⚠ subdl: {e}")
                 if not raw:
                     try:
                         raw = _fetch_os_xmlrpc(stem, lang)
-                        if raw: self.log_box.append("    ✅ OpenSubtitles")
+                        if raw: self._ui(self.log_box.append, "    ✅ OpenSubtitles")
                     except Exception as e:
-                        self.log_box.append(f"    ⚠ OpenSubtitles: {e}")
+                        self._ui(self.log_box.append, f"    ⚠ OpenSubtitles: {e}")
                 if raw:
                     with open(dest,"wb") as f: f.write(raw)
-                    self._append_pair(vpath, dest)
+                    self._ui(self._append_pair, vpath, dest)
                 else:
-                    self.log_box.append("    ❌ Nenalezeno")
+                    self._ui(self.log_box.append, "    ❌ Nenalezeno")
         threading.Thread(target=_run, daemon=True).start()
 
     def _clear(self):
@@ -3971,6 +4534,25 @@ class AudioPage(QWidget):
         # Right – settings
         right=QVBoxLayout(); right.setSpacing(8); right.setAlignment(Qt.AlignmentFlag.AlignTop)
 
+        # ── Profily ──────────────────────────────────────────────────────
+        grp_prof = QGroupBox("Profil")
+        apl = QVBoxLayout(grp_prof); apl.setContentsMargins(8,8,8,8); apl.setSpacing(6)
+        self.combo_profile = QComboBox()
+        self.combo_profile.setToolTip("Výběr profilu automaticky nastaví formát, bitrate, vzorkování a kanály")
+        self._custom_profiles = load_audio_profiles()
+        self._applying_profile = False
+        apl.addWidget(self.combo_profile)
+        prof_btns = QHBoxLayout(); prof_btns.setSpacing(4)
+        btn_save_prof = QPushButton("💾 Uložit jako…")
+        btn_save_prof.setToolTip("Uloží aktuální nastavení jako nový vlastní profil")
+        btn_save_prof.clicked.connect(self._save_profile)
+        btn_del_prof = QPushButton("🗑 Smazat")
+        btn_del_prof.setToolTip("Smaže vybraný vlastní profil (vestavěné nelze smazat)")
+        btn_del_prof.clicked.connect(self._delete_profile)
+        prof_btns.addWidget(btn_save_prof, 3); prof_btns.addWidget(btn_del_prof, 1)
+        apl.addLayout(prof_btns)
+        right.addWidget(grp_prof)
+
         # ── Nastavení konverze ───────────────────────────────────────────
         grp=QGroupBox("Nastavení konverze")
         gl=QGridLayout(grp); gl.setSpacing(8)
@@ -3998,6 +4580,13 @@ class AudioPage(QWidget):
         gl.addWidget(self.chk_vbr,4,0,1,2)
         gl.addWidget(QLabel("VBR kvalita (0–9):"),5,0); gl.addWidget(self.spin_vbr_q,5,1)
         right.addWidget(grp)
+
+        self._refresh_profile_combo()
+        self.combo_profile.currentIndexChanged.connect(self._apply_profile)
+        for w in (self.combo_fmt, self.combo_br, self.combo_sr, self.combo_ch):
+            w.currentIndexChanged.connect(self._reset_profile)
+        self.chk_vbr.toggled.connect(self._reset_profile)
+        self.spin_vbr_q.valueChanged.connect(self._reset_profile)
 
         # ── ID3 tagy z databáze ──────────────────────────────────────────
         grp_id3=QGroupBox("ID3 tagy z databáze")
@@ -4056,6 +4645,88 @@ class AudioPage(QWidget):
         spl_a.setSizes([700,380])
         cl.addWidget(spl_a)
         lay.addWidget(content)
+
+    # ── Profily ──────────────────────────────────────────────────────────
+    def _refresh_profile_combo(self):
+        cb = self.combo_profile
+        cb.blockSignals(True)
+        cur = cb.currentText()
+        cb.clear()
+        for name in AUDIO_PROFILES:
+            cb.addItem(name)
+        if self._custom_profiles:
+            cb.insertSeparator(cb.count())
+            for name in self._custom_profiles:
+                cb.addItem(f"⭐ {name}")
+        cb.setCurrentIndex(max(0, cb.findText(cur)))
+        cb.blockSignals(False)
+
+    def _current_profile_data(self):
+        return {"fmt": self.combo_fmt.currentText(), "br": self.combo_br.currentText(),
+                "sr": self.combo_sr.currentText(), "ch": self.combo_ch.currentText(),
+                "vbr": self.chk_vbr.isChecked(), "vbr_q": self.spin_vbr_q.value(),
+                "out_dir": self._get_outdir()}
+
+    def _apply_profile(self, _index=None):
+        text = self.combo_profile.currentText()
+        prof = AUDIO_PROFILES.get(text)
+        if prof is None and text.startswith("⭐ "):
+            prof = self._custom_profiles.get(text[2:].strip())
+        if not prof:
+            return
+        self._applying_profile = True
+        try:
+            for combo, key in ((self.combo_fmt, "fmt"), (self.combo_br, "br"),
+                               (self.combo_sr, "sr"), (self.combo_ch, "ch")):
+                if key in prof:
+                    combo.setCurrentText(str(prof[key]))
+            self.chk_vbr.setChecked(bool(prof.get("vbr", False)))
+            self.spin_vbr_q.setValue(int(prof.get("vbr_q", 4)))
+            if prof.get("out_dir"):
+                self._set_outdir(prof["out_dir"])
+        finally:
+            self._applying_profile = False
+
+    def _reset_profile(self, *_):
+        """Ruční změna parametru → profil se přepne na „Vlastní nastavení“."""
+        if self._applying_profile:
+            return
+        self.combo_profile.blockSignals(True)
+        self.combo_profile.setCurrentIndex(0)
+        self.combo_profile.blockSignals(False)
+
+    def _save_profile(self):
+        from PyQt6.QtWidgets import QInputDialog
+        name, ok = QInputDialog.getText(self, "Uložit profil", "Název profilu:")
+        name = name.strip()
+        if not ok or not name:
+            return
+        self._custom_profiles[name] = self._current_profile_data()
+        if save_audio_profiles(self._custom_profiles):
+            self._refresh_profile_combo()
+            idx = self.combo_profile.findText(f"⭐ {name}")
+            if idx >= 0:
+                self.combo_profile.blockSignals(True)
+                self.combo_profile.setCurrentIndex(idx)
+                self.combo_profile.blockSignals(False)
+            QMessageBox.information(self, "Uloženo", f'Profil "{name}" byl uložen.')
+        else:
+            QMessageBox.warning(self, "Chyba", "Profil se nepodařilo uložit.")
+
+    def _delete_profile(self):
+        text = self.combo_profile.currentText()
+        if not text.startswith("⭐ "):
+            QMessageBox.information(self, "Nelze smazat",
+                "Vestavěné profily nelze smazat.\nVyberte vlastní profil (označen ⭐).")
+            return
+        name = text[2:].strip()
+        r = QMessageBox.question(self, "Smazat profil", f'Opravdu smazat profil "{name}"?',
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No)
+        if r == QMessageBox.StandardButton.Yes:
+            self._custom_profiles.pop(name, None)
+            save_audio_profiles(self._custom_profiles)
+            self._refresh_profile_combo()
+            self.combo_profile.setCurrentIndex(0)
 
     def _add_files(self, paths):
         existing={self.file_list.item(i).toolTip() for i in range(self.file_list.count())}
@@ -4120,11 +4791,13 @@ class AudioPage(QWidget):
         QMessageBox.information(self,"Výsledek",msg)
         # Po konverzi automaticky vyhledej ID3 tagy
         if self.chk_id3_fetch.isChecked() and ok > 0:
-            self._fetch_id3_tags()
+            self._fetch_id3_tags(files=list(getattr(self.worker, "outputs", [])))
 
-    def _fetch_id3_tags(self):
-        """Vyhledá ID3 tagy pro soubory v seznamu přes MusicBrainz nebo Last.fm."""
-        if not self.files:
+    def _fetch_id3_tags(self, checked=False, files=None):
+        """Vyhledá ID3 tagy přes MusicBrainz nebo Last.fm. Po konverzi taguje výstupní
+        soubory, tlačítkem „nyní“ soubory v seznamu."""
+        targets = files if files else self.files
+        if not targets:
             QMessageBox.warning(self, "Prázdný seznam", "Nejprve přidej audio soubory."); return
         if not MUTAGEN_OK:
             QMessageBox.warning(self, "Chybí mutagen",
@@ -4138,7 +4811,7 @@ class AudioPage(QWidget):
         self.id3_log.clear()
         self.id3_log.append(f"Vyhledávám tagy přes {src}…")
 
-        self._id3_worker = ID3LookupWorker(self.files, src, lastfm_key)
+        self._id3_worker = ID3LookupWorker(targets, src, lastfm_key)
         self._id3_worker.result.connect(self._on_id3_result)
         self._id3_worker.finished.connect(lambda ok,f:
             self.id3_log.append(f"Hotovo: {ok} tagováno, {f} nenalezeno")
@@ -4354,7 +5027,7 @@ class MkvWorker(QThread):
             if extract_track(mkv,track,self.output_dir,self.log_sig.emit): ok+=1
         self.done_sig.emit(ok,len(self.tasks))
 
-class MkvPage(QWidget):
+class MkvPage(ThreadSafeUI):
     def __init__(self):
         super().__init__()
         self.mkv_files=[]; self.worker=None; self._setup()
@@ -4468,7 +5141,7 @@ class MkvPage(QWidget):
         else:
             # Extrahuj kódy: "cze / ces (Čeština)" → ["cze","ces"]
             import re
-            codes = re.findall(r'([a-z]{2,3})', lang_text.split("(")[0])
+            codes = re.findall(r'\b([a-z]{2,3})\b', lang_text.split("(")[0])
             pref_langs = [c.lower() for c in codes]
 
         # Spusť hromadnou extrakci
@@ -4480,19 +5153,19 @@ class MkvPage(QWidget):
         import threading
 
         def _run():
-            self.btn_start.setEnabled(False)
-            self.btn_all.setEnabled(False)
+            self._ui(self.btn_start.setEnabled, False)
+            self._ui(self.btn_all.setEnabled, False)
             total = len(mkvs)
             ok = 0; fail = 0
 
             for i, mkv_path in enumerate(mkvs):
-                self.log_box.append(f"[{i+1}/{total}] {Path(mkv_path).name}")
+                self._ui(self.log_box.append, f"[{i+1}/{total}] {Path(mkv_path).name}")
                 tracks = get_subtitle_tracks(mkv_path)
 
                 # Filtruj jen textové stopy
                 text_tracks = [t for t in tracks if not t["image_based"]]
                 if not text_tracks:
-                    self.log_box.append("  ⚠ Žádné textové titulkové stopy")
+                    self._ui(self.log_box.append, "  ⚠ Žádné textové titulkové stopy")
                     continue
 
                 # Vyber stopy podle jazyka
@@ -4503,7 +5176,7 @@ class MkvPage(QWidget):
                     # Pokud nenalezen, vezmi první dostupnou
                     if not selected:
                         selected = [text_tracks[0]]
-                        self.log_box.append(
+                        self._ui(self.log_box.append,
                             f"  ⚠ Jazyk {pref_langs} nenalezen, extrahuje se: "
                             f"{text_tracks[0]['language']}")
                 else:
@@ -4512,6 +5185,7 @@ class MkvPage(QWidget):
                 # Extrahuj každou vybranou stopu
                 stem = Path(mkv_path).stem
                 dst_dir = out_dir or str(Path(mkv_path).parent)
+                os.makedirs(dst_dir, exist_ok=True)
 
                 for t in selected:
                     lang = t["language"]
@@ -4528,28 +5202,28 @@ class MkvPage(QWidget):
                         import subprocess as _sp
                         r = _sp.run(
                             [FFMPEG, "-y", "-i", mkv_path,
-                             "-map", f"0:{t['index']}", dst],
+                             "-map", f"0:s:{t['sub_index']}", dst],
                             capture_output=True, timeout=120)
                         if r.returncode == 0 and Path(dst).exists():
                             size = Path(dst).stat().st_size
                             if size > 0:
-                                self.log_box.append(f"  ✅ {Path(dst).name}")
+                                self._ui(self.log_box.append, f"  ✅ {Path(dst).name}")
                                 ok += 1
                             else:
                                 Path(dst).unlink(missing_ok=True)
-                                self.log_box.append(f"  ❌ Prázdný soubor: {Path(dst).name}")
+                                self._ui(self.log_box.append, f"  ❌ Prázdný soubor: {Path(dst).name}")
                                 fail += 1
                         else:
-                            self.log_box.append(f"  ❌ ffmpeg chyba: {Path(dst).name}")
+                            self._ui(self.log_box.append, f"  ❌ ffmpeg chyba: {Path(dst).name}")
                             fail += 1
                     except Exception as e:
-                        self.log_box.append(f"  ❌ Chyba: {e}")
+                        self._ui(self.log_box.append, f"  ❌ Chyba: {e}")
                         fail += 1
 
-            self.log_box.append(f"\n✅ Hotovo: {ok} extrahováno, {fail} selhalo")
+            self._ui(self.log_box.append, f"\n✅ Hotovo: {ok} extrahováno, {fail} selhalo")
 
-            self.btn_start.setEnabled(True)
-            self.btn_all.setEnabled(True)
+            self._ui(self.btn_start.setEnabled, True)
+            self._ui(self.btn_all.setEnabled, True)
 
         threading.Thread(target=_run, daemon=True).start()
 
@@ -4788,6 +5462,7 @@ class SubtitleTranslateWorker(QThread):
                 # Ulož
                 stem = Path(src_path).stem
                 dst_dir = self.out_dir or str(Path(src_path).parent)
+                os.makedirs(dst_dir, exist_ok=True)
                 out_path = str(Path(dst_dir) /
                                f"{stem}{self.suffix}_{self.dst_lang}.srt")
                 with open(out_path, "w", encoding="utf-8") as f:
@@ -5136,9 +5811,10 @@ class MainWindow(QMainWindow):
     def _apply_theme(self, name: str):
         """Přepne téma za běhu – přebarví celou aplikaci."""
         set_theme(name)
-        new_ss = build_stylesheet()
-        QApplication.instance().setStyleSheet(new_ss)
+        save_theme(name)
+        QApplication.instance().setStyleSheet(build_stylesheet())
         self.sidebar.apply_theme()
+        self.update()
 
     def _check_ffmpeg(self):
         ok = bool(FFMPEG)
@@ -5158,10 +5834,35 @@ class MainWindow(QMainWindow):
                 "Pro ID3 modul:  pip install mutagen --break-system-packages")
 
 
+def _install_excepthook():
+    """V PyQt6 neošetřená výjimka ve slotu appku bez varování ukončí. Tady ji místo toho
+    zapíšeme do logu a ukážeme dialog; aplikace běží dál."""
+    import traceback
+    log_path = os.path.join(os.path.expanduser("~"), ".mediaforge-error.log")
+
+    def hook(exc_type, exc, tb):
+        text = "".join(traceback.format_exception(exc_type, exc, tb))
+        try:
+            with open(log_path, "a", encoding="utf-8") as f:
+                f.write(time.strftime("[%Y-%m-%d %H:%M:%S] ") + text + "\n")
+        except Exception:
+            pass
+        sys.stderr.write(text)
+        try:
+            if QApplication.instance() is not None:
+                QMessageBox.critical(None, "Neočekávaná chyba",
+                    f"{exc_type.__name__}: {exc}\n\nPodrobnosti jsou v souboru:\n{log_path}")
+        except Exception:
+            pass
+    sys.excepthook = hook
+
+
 def main():
+    _install_excepthook()
     _force_light_native_dialogs()
     app = QApplication(sys.argv)
     app.setStyle("Fusion")
+    set_theme(load_saved_theme())
     app.setStyleSheet(build_stylesheet())
     app.setApplicationName("MediaForge")
     app.setWindowIcon(get_app_icon())

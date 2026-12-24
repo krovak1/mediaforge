@@ -1,4 +1,13 @@
-# MediaForge 2.0
+# MediaForge 2.5
+
+## Novinky ve verzi 2.5
+
+- **Nový vzhled** podle AudioForge / Strážce: 7 motivů (Tmavý, Šedý, Světlý, **Mušle**, Retro 97, Jantar, Neon), barevné dlaždice modulů, volba se pamatuje
+- **Souborová okna** jsou nativní systémová (Průzkumník / Dolphin), v prostředí bez nativní integrace světlý Qt dialog s místy z Dolphinu
+- **Audio profily** (vestavěné i vlastní ⭐), jako u videa
+- **Titulky**: velikost písma v předvolbách a v % výšky obrazu + živý **náhled na 720p / 1080p / 4K** se snímkem z videa
+- **Přetahování souborů** kamkoli do okna (Video, Audio, MKV, Titulky, Překlad)
+- **Opravy**: konverze do stejného formátu a složky (MP3→MP3), Opus 44,1 kHz, chybějící vyhledávání ID3 tagů, filtr jazyka a hromadná extrakce titulků z MKV, vlákna při stahování titulků, globální ochrana proti pádu (log `~/.mediaforge-error.log`)
 
 Mediální nástroj v PyQt6 pro Linux a Windows: video converter s GPU akcelerací
 (VAAPI / NVENC / AMF), audio converter s doplněním ID3 tagů, vypalování titulků,
@@ -8,10 +17,10 @@ extrakce titulků z MKV a překlad titulků.
 
 | Systém | Soubor | Příkaz |
 |---|---|---|
-| Windows (instalátor) | `MediaForge-Setup-2.0.exe` | spustit |
+| Windows (instalátor) | `MediaForge-Setup-2.5.exe` | spustit |
 | Windows (portable) | `MediaForge.exe` | spustit, nic se neinstaluje |
-| Fedora / openSUSE | `mediaforge-2.0-1.noarch.rpm` | `sudo dnf install ./mediaforge-2.0-1.noarch.rpm` |
-| Debian / Ubuntu | `mediaforge_2.0_all.deb` | `sudo apt install ./mediaforge_2.0_all.deb` |
+| Fedora / openSUSE | `mediaforge-2.5-1.noarch.rpm` | `sudo dnf install ./mediaforge-2.5-1.noarch.rpm` |
+| Debian / Ubuntu | `mediaforge_2.5_all.deb` | `sudo apt install ./mediaforge_2.5_all.deb` |
 
 Windows verze má ffmpeg a ffprobe zabalené uvnitř, nic se nestahuje.
 Na Linuxu se používá systémový `ffmpeg` (na Fedoře plná verze vyžaduje
@@ -37,7 +46,7 @@ release/                 hotové balíčky (jen v ZIPu, v gitu ignorováno)
 
 ## Build
 
-**Nejjednodušeji přes GitHub Actions:** pushni tag `v2.0`, workflow `Build MediaForge`
+**Nejjednodušeji přes GitHub Actions:** pushni tag `v2.5`, workflow `Build MediaForge`
 postaví `.exe`, instalátor, `.deb` i `.rpm` a přiloží je k novému GitHub Release.
 Windows počítač nepotřebuješ.
 
@@ -49,7 +58,7 @@ build_windows.bat
 ```
 
 Skript stáhne ffmpeg, postaví `windows\dist\MediaForge.exe` (onefile) a pokud je
-v PATH `makensis`, i `windows\MediaForge-Setup-2.0.exe`.
+v PATH `makensis`, i `windows\MediaForge-Setup-2.5.exe`.
 
 **Lokálně na Linuxu:**
 
