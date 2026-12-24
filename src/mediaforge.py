@@ -6022,13 +6022,13 @@ class SubtitleTranslatePage(QWidget):
         lay.addWidget(content)
 
         self._ts = load_translate_settings()
+        self._engine_loaded = None
         self.combo_engine.currentIndexChanged.connect(self._on_engine_changed)
         self.combo_preset.currentIndexChanged.connect(self._on_preset_changed)
         eng = self._ts.get("engine", "google")
         i = max(0, self.combo_engine.findData(eng))
         self.combo_engine.setCurrentIndex(i)
         self.edit_note.setText(self._ts.get("note", ""))
-        self._engine_loaded = None
         self._on_engine_changed()
 
     # ── Nastavení překladače ─────────────────────────────────────────────────
