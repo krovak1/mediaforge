@@ -5340,6 +5340,7 @@ TRANSLATE_ENGINES = [
     ("gemini", "Gemini – AI s kontextem (zdarma, doporučeno)"),
     ("deepl",  "DeepL Free – přirozený překlad (zdarma)"),
     ("openai", "Vlastní AI – Groq / OpenRouter / Mistral / Ollama"),
+    ("azure",  "Microsoft Translator (Azure) – 2 mil. znaků zdarma"),
     ("google", "Google Translate – bez klíče (základní)"),
 ]
 TRANSLATE_HELP = {
@@ -5350,6 +5351,9 @@ TRANSLATE_HELP = {
     "openai": 'Libovolné API kompatibilní s OpenAI. Zdarma: <a href="https://console.groq.com/keys">Groq</a>, '
               '<a href="https://openrouter.ai/keys">OpenRouter</a> (modely „:free“), Mistral. '
               'Ollama běží lokálně a offline, klíč není potřeba.',
+    "azure":  'Oficiální Microsoft Translator, plán F0 = 2 000 000 znaků/měsíc zdarma (vyžaduje účet Azure, '
+              'klíč a region najdeš v portálu u zdroje Translator: „Keys and Endpoint“). '
+              'Dřívější neoficiální bezklíčový přístup přes Edge už nefunguje.',
     "google": 'Bez klíče, ale překládá větu po větě bez kontextu – výsledek je strojovější.',
 }
 TRANSLATE_MODELS = {
@@ -5483,8 +5487,8 @@ class SubtitleTranslateWorker(QThread):
         "Čínština (zh)":    "zh-CN",
     }
 
-    BATCH = {"google": 50, "deepl": 40, "gemini": 40, "openai": 25}
-    INTERVAL = {"google": 0.3, "deepl": 0.3, "gemini": 4.5, "openai": 2.0}
+    BATCH = {"google": 50, "azure": 40, "deepl": 40, "gemini": 40, "openai": 25}
+    INTERVAL = {"google": 0.3, "azure": 0.3, "deepl": 0.3, "gemini": 4.5, "openai": 2.0}
     CONTEXT_CUES = 8
 
     def __init__(self, files, src_lang, dst_lang, out_dir, suffix, cfg=None):
@@ -5603,6 +5607,21 @@ class SubtitleTranslateWorker(QThread):
         if len(out) != len(texts): raise TranslateFatal("DeepL vrátil jiný počet titulků.")
         return out
 
+    def _batch_azure(self, texts):
+        import urllib.parse
+        c = self.cfg
+        dst = {"zh-CN": "zh-Hans"}.get(self.dst_lang, self.dst_lang)
+        q = {"api-version": "3.0", "to": dst, "textType": "plain"}
+        if self.src_lang != "auto":
+            q["from"] = {"zh-CN": "zh-Hans"}.get(self.src_lang, self.src_lang)
+        url = "https://api.cognitive.microsofttranslator.com/translate?" + urllib.parse.urlencode(q)
+        h = {"Ocp-Apim-Subscription-Key": c.get("key", "").strip()}
+        if c.get("region", "").strip(): h["Ocp-Apim-Subscription-Region"] = c["region"].strip()
+        d = self._retry(lambda: _http_json(url, [{"Text": t.replace("\n", " ")} for t in texts], h))
+        out = [x["translations"][0]["text"] for x in d]
+        if len(out) != len(texts): raise TranslateFatal("Microsoft vrátil jiný počet titulků.")
+        return out
+
     def _llm_call(self, system, user):
         c = self.cfg
         if self.engine == "gemini":
@@ -5661,6 +5680,7 @@ class SubtitleTranslateWorker(QThread):
     def _translate_batch(self, ids, texts, context):
         if self.engine == "google": return self._batch_google(texts)
         if self.engine == "deepl":  return self._batch_deepl(texts)
+        if self.engine == "azure":  return self._batch_azure(texts)
         return self._batch_llm(ids, texts, context)
 
     # ── cache (aby šlo po vyčerpání limitu navázat) ──────────────────────────
@@ -5815,7 +5835,7 @@ class SubtitleTranslatePage(QWidget):
         lay = QVBoxLayout(self)
         lay.setContentsMargins(0,0,0,0); lay.setSpacing(0)
         lay.addWidget(page_header("🌍 Překlad titulků",
-            "Přirozený překlad SRT titulků  •  Gemini AI  •  DeepL  •  Groq / Ollama  •  Google"))
+            "Přirozený překlad SRT titulků  •  Gemini AI  •  DeepL  •  Microsoft  •  Ollama  •  Google"))
 
         content = QWidget()
         cl = QVBoxLayout(content)
@@ -5902,6 +5922,7 @@ class SubtitleTranslatePage(QWidget):
         self.edit_key.setPlaceholderText("API klíč (uložen jen u tebe v počítači)")
         self.combo_model = QComboBox(); self.combo_model.setEditable(True)
         self.combo_model.setToolTip("Název modelu. Nabídky se časem mění – aktuální najdeš u poskytovatele.")
+        self.edit_region = QLineEdit(); self.edit_region.setPlaceholderText("např. westeurope (u „global“ nech prázdné)")
         self.edit_note = QLineEdit()
         self.edit_note.setPlaceholderText("např. komedie, postavy si tykají, Dr. House")
         self.edit_note.setToolTip("Volitelná poznámka pro AI: žánr, jména, zvláštní výrazy, styl (tykání/vykání).\n"
@@ -5919,9 +5940,10 @@ class SubtitleTranslatePage(QWidget):
         _row(3, "Adresa API:", self.edit_base)
         _row(4, "API klíč:", self.edit_key)
         _row(5, "Model:", self.combo_model)
-        _row(6, "Poznámka:", self.edit_note)
-        ge.addWidget(self.btn_test, 7, 0, 1, 2)
-        ge.addWidget(self.lbl_test, 8, 0, 1, 2)
+        _row(6, "Region:", self.edit_region)
+        _row(7, "Poznámka:", self.edit_note)
+        ge.addWidget(self.btn_test, 8, 0, 1, 2)
+        ge.addWidget(self.lbl_test, 9, 0, 1, 2)
         right.addWidget(grp_eng)
 
         # Jazyk zdroje
@@ -6002,7 +6024,7 @@ class SubtitleTranslatePage(QWidget):
         self._ts = load_translate_settings()
         self.combo_engine.currentIndexChanged.connect(self._on_engine_changed)
         self.combo_preset.currentIndexChanged.connect(self._on_preset_changed)
-        eng = self._ts.get("engine", "gemini")
+        eng = self._ts.get("engine", "google")
         i = max(0, self.combo_engine.findData(eng))
         self.combo_engine.setCurrentIndex(i)
         self.edit_note.setText(self._ts.get("note", ""))
@@ -6019,6 +6041,8 @@ class SubtitleTranslatePage(QWidget):
         e = self._ts.setdefault("engines", {}).setdefault(eng, {})
         e["key"] = self.edit_key.text().strip()
         e["model"] = self.combo_model.currentText().strip()
+        if eng == "azure":
+            e["region"] = self.edit_region.text().strip()
         if eng == "openai":
             e["base_url"] = self.edit_base.text().strip()
             e["preset"] = self.combo_preset.currentIndex()
@@ -6030,6 +6054,7 @@ class SubtitleTranslatePage(QWidget):
         e = self._ts.get("engines", {}).get(eng, {})
         self.lbl_help.setText(TRANSLATE_HELP.get(eng, ""))
         self.edit_key.setText(e.get("key", ""))
+        self.edit_region.setText(e.get("region", ""))
         self.combo_model.blockSignals(True); self.combo_model.clear()
         if eng == "gemini":
             self.combo_model.addItems(TRANSLATE_MODELS["gemini"])
@@ -6042,7 +6067,8 @@ class SubtitleTranslatePage(QWidget):
             self.edit_base.setText(e.get("base_url") or OPENAI_PRESETS[p][1])
         self.combo_model.blockSignals(False)
         show = {"Poskytovatel:": eng == "openai", "Adresa API:": eng == "openai",
-                "API klíč:": eng in ("gemini", "deepl", "openai"),
+                "API klíč:": eng in ("gemini", "deepl", "openai", "azure"),
+                "Region:": eng == "azure",
                 "Model:": eng in ("gemini", "openai"),
                 "Poznámka:": eng in ("gemini", "openai")}
         for name, (lab, w) in self._eng_rows.items():
@@ -6060,7 +6086,7 @@ class SubtitleTranslatePage(QWidget):
         eng = self._eng()
         cfg = {"engine": eng, "key": self.edit_key.text().strip(),
                "model": self.combo_model.currentText().strip(),
-               "base_url": self.edit_base.text().strip(), "note": self.edit_note.text().strip()}
+               "base_url": self.edit_base.text().strip(), "region": self.edit_region.text().strip(), "note": self.edit_note.text().strip()}
         return cfg
 
     def _save_settings(self):
@@ -6072,7 +6098,7 @@ class SubtitleTranslatePage(QWidget):
     def _check_cfg(self, cfg):
         eng = cfg["engine"]
         local = "localhost" in cfg["base_url"] or "127.0.0.1" in cfg["base_url"]
-        if eng in ("gemini", "deepl") and not cfg["key"]:
+        if eng in ("gemini", "deepl", "azure") and not cfg["key"]:
             return "Vlož API klíč (odkaz je v nabídce výše, získání je zdarma)."
         if eng == "openai":
             if not cfg["base_url"]: return "Vyplň adresu API."
