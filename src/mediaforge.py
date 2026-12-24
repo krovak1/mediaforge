@@ -2269,6 +2269,7 @@ class AudioWorker(QThread):
         self.bitrate=bitrate; self.sr=sr; self.ch=ch
         self.ffmpeg=ffmpeg; self._cancel=False
         self.vbr=vbr; self.vbr_q=vbr_q
+        self.errors=[]
 
     def cancel(self): self._cancel=True
 
@@ -2280,11 +2281,18 @@ class AudioWorker(QThread):
             out_dir = self.out_dir or str(Path(src).parent)
             os.makedirs(out_dir, exist_ok=True)
             dst = os.path.join(out_dir, Path(src).stem + ext)
+            if os.path.abspath(dst) == os.path.abspath(src):
+                # Stejný formát do stejné složky (např. MP3→MP3): ffmpeg nesmí zapisovat
+                # do vstupního souboru, a originál nechceme přepsat → přípona _converted
+                dst = os.path.join(out_dir, Path(src).stem + "_converted" + ext)
             f = self.fmt
             sr = self.sr
             if f == "OPUS" and str(sr) not in ("48000", "24000", "16000", "12000", "8000"):
                 sr = "48000"   # libopus nepodporuje např. 44100 Hz
-            cmd = [self.ffmpeg, "-y", "-i", src, "-vn", "-map_metadata","0","-ar",str(sr),"-ac",str(self.ch)]
+            cmd = [self.ffmpeg, "-y", "-i", src]
+            if Path(src).suffix.lower() in VIDEO_EXTS:
+                cmd += ["-vn"]   # ze zdrojového videa jen zvuk; u audia zůstává obálka alba
+            cmd += ["-map_metadata","0","-ar",str(sr),"-ac",str(self.ch)]
             if f=="WAV":
                 cmd+=["-map","0:a","-c:a","pcm_s16le"]
             elif f=="FLAC":
@@ -2317,8 +2325,14 @@ class AudioWorker(QThread):
             try:
                 r = subprocess.run(cmd, capture_output=True, text=True, timeout=300)
                 if r.returncode == 0: ok+=1; self.file_done.emit(Path(src).name, True)
-                else:                failed+=1; self.file_done.emit(Path(src).name, False)
-            except Exception: failed+=1; self.file_done.emit(Path(src).name, False)
+                else:
+                    failed+=1
+                    lines = [l for l in (r.stderr or "").strip().splitlines() if l.strip()]
+                    self.errors.append(f"{Path(src).name}: {lines[-1] if lines else 'ffmpeg chyba ' + str(r.returncode)}")
+                    self.file_done.emit(Path(src).name, False)
+            except Exception as ex:
+                failed+=1; self.errors.append(f"{Path(src).name}: {ex}")
+                self.file_done.emit(Path(src).name, False)
         self.all_done.emit(ok, failed)
 
 
@@ -4100,6 +4114,9 @@ class AudioPage(QWidget):
         self.prog.setValue(self.prog.maximum())
         msg=f"Hotovo: {ok} OK, {failed} selhalo"
         self.prog_lbl.setText(msg)
+        errs = getattr(self.worker, "errors", [])
+        if errs:
+            msg += "\n\nDůvod selhání:\n" + "\n".join(errs[:5]) + (f"\n… a dalších {len(errs)-5}" if len(errs) > 5 else "")
         QMessageBox.information(self,"Výsledek",msg)
         # Po konverzi automaticky vyhledej ID3 tagy
         if self.chk_id3_fetch.isChecked() and ok > 0:
