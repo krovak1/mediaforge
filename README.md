@@ -6,6 +6,7 @@
 - **Souborová okna** jsou nativní systémová (Průzkumník / Dolphin), v prostředí bez nativní integrace světlý Qt dialog s místy z Dolphinu
 - **Audio profily** (vestavěné i vlastní ⭐), jako u videa
 - **Titulky**: velikost písma v předvolbách a v % výšky obrazu + živý **náhled na 720p / 1080p / 4K** se snímkem z videa
+- **Překlad titulků** přirozeně: Gemini AI (zdarma, s kontextem), DeepL Free, Groq/OpenRouter/Mistral/Ollama, Google jako záloha; automatické zalomení řádků, paměť překladů (navázání po vyčerpání limitu)
 - **Přetahování souborů** kamkoli do okna (Video, Audio, MKV, Titulky, Překlad)
 - **Opravy**: konverze do stejného formátu a složky (MP3→MP3), Opus 44,1 kHz, chybějící vyhledávání ID3 tagů, filtr jazyka a hromadná extrakce titulků z MKV, vlákna při stahování titulků, globální ochrana proti pádu (log `~/.mediaforge-error.log`)
 

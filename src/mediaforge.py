@@ -5301,12 +5301,170 @@ def apply_artist_fix(path, new_artist):
 #  MODUL – PŘEKLAD TITULKŮ
 # ══════════════════════════════════════════════════════════════════════════════
 
+import urllib.error, hashlib
+
+class TranslateError(Exception):
+    """HTTP chyba překladače (kód, detail, případná doba čekání)."""
+    def __init__(self, code, detail="", retry_after=None):
+        super().__init__(f"HTTP {code}: {detail[:200]}")
+        self.code, self.detail = code, detail
+        ra = None
+        try:
+            if retry_after: ra = float(retry_after)
+        except (TypeError, ValueError):
+            ra = None
+        if ra is None:
+            m = re.search(r'retryDelay"?\s*:\s*"?(\d+)', detail or "")
+            if m: ra = float(m.group(1))
+        self.retry_after = ra
+
+class TranslateFatal(Exception):
+    """Chyba, u které nemá smysl opakovat (špatný klíč, model, vyčerpaná denní kvóta)."""
+
+def _http_json(url, data=None, headers=None, timeout=90):
+    body = json.dumps(data).encode("utf-8") if data is not None else None
+    h = {"User-Agent": f"MediaForge/{APP_VERSION}", "Accept": "application/json"}
+    if body: h["Content-Type"] = "application/json"
+    h.update(headers or {})
+    req = urllib.request.Request(url, data=body, headers=h)
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as r:
+            return json.loads(r.read().decode("utf-8"))
+    except urllib.error.HTTPError as e:
+        try: detail = e.read().decode("utf-8", "replace")
+        except Exception: detail = ""
+        raise TranslateError(e.code, detail, e.headers.get("Retry-After"))
+
+# Překladové enginy: id → (název v nabídce, krátký popis, kde získat klíč)
+TRANSLATE_ENGINES = [
+    ("gemini", "Gemini – AI s kontextem (zdarma, doporučeno)"),
+    ("deepl",  "DeepL Free – přirozený překlad (zdarma)"),
+    ("openai", "Vlastní AI – Groq / OpenRouter / Mistral / Ollama"),
+    ("google", "Google Translate – bez klíče (základní)"),
+]
+TRANSLATE_HELP = {
+    "gemini": 'Klíč zdarma bez karty: <a href="https://aistudio.google.com/apikey">aistudio.google.com/apikey</a>. '
+              'AI čte okolní titulky, drží jména, tykání/vykání a překládá hovorově.',
+    "deepl":  'Klíč zdarma (500 000 znaků/měsíc ≈ 5–8 filmů): <a href="https://www.deepl.com/pro-api">deepl.com/pro-api</a>. '
+              'Klíč končí „:fx“.',
+    "openai": 'Libovolné API kompatibilní s OpenAI. Zdarma: <a href="https://console.groq.com/keys">Groq</a>, '
+              '<a href="https://openrouter.ai/keys">OpenRouter</a> (modely „:free“), Mistral. '
+              'Ollama běží lokálně a offline, klíč není potřeba.',
+    "google": 'Bez klíče, ale překládá větu po větě bez kontextu – výsledek je strojovější.',
+}
+TRANSLATE_MODELS = {
+    "gemini": ["gemini-3.8-flash", "gemini-3.5-flash-lite", "gemini-3.6-flash"],
+}
+OPENAI_PRESETS = [
+    ("Groq (zdarma)",              "https://api.groq.com/openai/v1",  "llama-3.3-70b-versatile"),
+    ("OpenRouter (modely :free)",  "https://openrouter.ai/api/v1",    "meta-llama/llama-3.3-70b-instruct:free"),
+    ("Mistral (zdarma Experiment)","https://api.mistral.ai/v1",       "mistral-small-latest"),
+    ("Ollama – lokálně, offline",  "http://localhost:11434/v1",       "qwen2.5:14b"),
+    ("Jiné (vlastní adresa)",      "",                                ""),
+]
+LANG_EN = {"cs":"Czech","sk":"Slovak","en":"English","de":"German","fr":"French","es":"Spanish",
+           "it":"Italian","pl":"Polish","hu":"Hungarian","ro":"Romanian","ru":"Russian",
+           "uk":"Ukrainian","ja":"Japanese","zh-CN":"Simplified Chinese"}
+DEEPL_TARGET = {"cs":"CS","sk":"SK","en":"EN-US","de":"DE","fr":"FR","es":"ES","it":"IT","pl":"PL",
+                "hu":"HU","ro":"RO","ru":"RU","uk":"UK","ja":"JA","zh-CN":"ZH"}
+
+def _ts_path():
+    return _config_dir() / "translate_settings.json"
+
+def load_translate_settings():
+    try:
+        return json.loads(_ts_path().read_text(encoding="utf-8"))
+    except Exception:
+        return {}
+
+def save_translate_settings(d):
+    try:
+        p = _ts_path()
+        p.write_text(json.dumps(d, ensure_ascii=False, indent=1), encoding="utf-8")
+        try: os.chmod(p, 0o600)
+        except Exception: pass
+    except Exception:
+        pass
+
+def _plain_len(s):
+    return len(re.sub(r"<[^>]+>|\{[^}]*\}", "", s))
+
+def _rewrap(text, maxw=42):
+    """Zalomí titulek na max. 2 vyvážené řádky (dialogové řádky s pomlčkou nechá)."""
+    lines = [l.strip() for l in text.split("\n") if l.strip()]
+    if not lines: return text
+    if len(lines) >= 2 and all(l.lstrip("<i>").lstrip().startswith(("-", "–", "—")) for l in lines):
+        return "\n".join(lines)
+    if len(lines) <= 2 and all(_plain_len(l) <= maxw + 3 for l in lines):
+        return "\n".join(lines)
+    flat = " ".join(lines)
+    if _plain_len(flat) <= maxw:
+        return flat
+    words = flat.split(" ")
+    if len(words) < 2: return flat
+    best, best_cost = 1, None
+    for i in range(1, len(words)):
+        a, b = " ".join(words[:i]), " ".join(words[i:])
+        la, lb = _plain_len(a), _plain_len(b)
+        cost = max(la, lb) + (0 if la <= lb else 2)   # spodní řádek raději delší
+        if best_cost is None or cost < best_cost: best, best_cost = i, cost
+    return " ".join(words[:best]) + "\n" + " ".join(words[best:])
+
+def _guess_title(path):
+    s = Path(path).stem
+    s = re.split(r"(?i)[ ._\-\[(](?:2160p|1080p|720p|480p|web[-_. ]?dl|webrip|bluray|brrip|hdtv|x26[45]|hevc|cze|eng|cs|en)\b", s)[0]
+    s = re.sub(r"[._]+", " ", s).strip(" -")
+    return s[:80]
+
+def _llm_system(src, dst, title, note):
+    sn = LANG_EN.get(src, "the source language (detect it)")
+    dn = LANG_EN.get(dst, dst)
+    extra = ""
+    if dst == "cs":
+        extra = ("For Czech: write natural spoken Czech as in a good dubbing/subtitle studio, not bookish. "
+                 "Choose tykání/vykání from the relationship of the speakers and keep it consistent. "
+                 "Use correct grammatical gender from context. Translate idioms and jokes by Czech equivalents. ")
+    s = (f"You are a professional film/TV subtitle translator. Translate subtitle cues from {sn} to {dn}.\n"
+         "Rules:\n"
+         "- Translate the MEANING and tone, never word by word. Use idiomatic, natural, spoken language of a native speaker; "
+         "adapt idioms, slang, jokes and swearing to equivalents.\n"
+         f"- {extra}Keep names of people and places unchanged (unless they have a common translated form).\n"
+         "- Cues are consecutive lines of one dialogue. A sentence may continue in the next cue - make the parts read naturally together. "
+         "Use the CONTEXT (previous cues with their translations) for consistency of terms, names and register.\n"
+         "- Never merge, split, drop or reorder cues: output exactly one translation per given id.\n"
+         "- Subtitles must be short and easy to read: at most 2 lines, about 42 characters per line (separate lines with \\n). "
+         "Condense wordy phrases while keeping the meaning.\n"
+         "- Keep formatting: <i></i> tags, leading dashes of dialogue, music notes, [sound descriptions] (translate the text inside).\n"
+         "- Reply with ONLY a JSON array: [{\"id\": <id>, \"t\": \"<translation>\"}, ...] and nothing else.\n")
+    if title: s += f"\nThe film/series: {title}\n"
+    if note:  s += f"Extra notes from the user (genre, characters, terms, style): {note}\n"
+    return s
+
+def _parse_llm_json(text):
+    t = (text or "").strip()
+    t = re.sub(r"^```(?:json)?\s*|\s*```$", "", t, flags=re.S).strip()
+    a, b = t.find("["), t.rfind("]")
+    if a < 0 or b <= a:
+        a, b = t.find("{"), t.rfind("}")
+        if a < 0 or b <= a: raise ValueError("odpověď není JSON")
+    data = json.loads(t[a:b+1])
+    if isinstance(data, dict):
+        for v in data.values():
+            if isinstance(v, list): data = v; break
+    out = {}
+    for it in data:
+        try: out[int(it["id"])] = str(it.get("t", it.get("text", "")))
+        except Exception: continue
+    return out
+
+
 class SubtitleTranslateWorker(QThread):
-    """Přeloží SRT soubory přes Google Translate (bez API klíče)."""
+    """Přeloží SRT soubory: Gemini / vlastní AI (s kontextem), DeepL Free nebo Google Translate."""
     progress  = pyqtSignal(int, int)       # current, total
     log       = pyqtSignal(str)
     file_done = pyqtSignal(str, bool)      # path, ok
     all_done  = pyqtSignal(int, int)       # ok, fail
+    cue_progress = pyqtSignal(int, int)    # hotové / všechny titulky aktuálního souboru
 
     LANGUAGES = {
         "Čeština (cs)":     "cs",
@@ -5325,24 +5483,75 @@ class SubtitleTranslateWorker(QThread):
         "Čínština (zh)":    "zh-CN",
     }
 
-    def __init__(self, files, src_lang, dst_lang, out_dir, suffix):
+    BATCH = {"google": 50, "deepl": 40, "gemini": 40, "openai": 25}
+    INTERVAL = {"google": 0.3, "deepl": 0.3, "gemini": 4.5, "openai": 2.0}
+    CONTEXT_CUES = 8
+
+    def __init__(self, files, src_lang, dst_lang, out_dir, suffix, cfg=None):
         super().__init__()
         self.files    = files
         self.src_lang = src_lang   # "auto" nebo kód
         self.dst_lang = dst_lang
         self.out_dir  = out_dir
         self.suffix   = suffix
+        self.cfg      = cfg or {"engine": "google"}
+        self.engine   = self.cfg.get("engine", "google")
+        self.interval = self.INTERVAL.get(self.engine, 1.0)
+        self._last    = 0.0
         self._stop    = False
+        self.cache    = {}
+        self.allow_fallback = True
 
     def stop(self): self._stop = True
 
-    def _translate_text(self, text, src, dst):
-        """Přeloží text přes Google Translate neoficiální endpoint."""
-        import urllib.request, urllib.parse, json as _json, time
+    # ── pomocné ──────────────────────────────────────────────────────────────
+    def _sleep(self, sec):
+        end = time.time() + sec
+        while time.time() < end and not self._stop:
+            time.sleep(0.2)
 
-        # Rozdělíme na menší části pokud je text příliš dlouhý
+    def _pace(self):
+        wait = self._last + self.interval - time.time()
+        if wait > 0: self._sleep(wait)
+        self._last = time.time()
+
+    def _retry(self, fn):
+        """Zavolá fn s ohledem na limity: 429/5xx a síťové chyby se zopakují."""
+        attempts = 6
+        for attempt in range(attempts):
+            if self._stop: raise TranslateFatal("zastaveno")
+            self._pace()
+            try:
+                return fn()
+            except TranslateError as e:
+                low = (e.detail or "").lower().replace(" ", "")
+                if e.code == 429 and ("perday" in low or "daily" in low):
+                    raise TranslateFatal("Vyčerpaná denní kvóta zdarma. Dosavadní překlad je uložený – "
+                                         "spusť znovu zítra (nebo změň model/službu), naváže se.")
+                if e.code == 456:
+                    raise TranslateFatal("DeepL: vyčerpaný měsíční limit 500 000 znaků.")
+                if e.code in (429, 500, 502, 503, 504) and attempt < attempts - 1:
+                    wait = e.retry_after or min(15 * (attempt + 1), 75)
+                    self.log.emit(f"  ⏳ limit/přetížení služby ({e.code}), čekám {int(wait)} s…")
+                    self._sleep(wait + 1); continue
+                if e.code in (401, 403):
+                    raise TranslateFatal("Služba odmítla klíč (401/403) – zkontroluj API klíč.")
+                if e.code == 404:
+                    raise TranslateFatal("Model nebo adresa nenalezena (404) – zkontroluj název modelu / URL.")
+                if e.code == 400 and "api key" in low:
+                    raise TranslateFatal("Neplatný API klíč.")
+                raise TranslateFatal(f"Chyba služby: {e}")
+            except (urllib.error.URLError, TimeoutError, OSError) as e:
+                if attempt < 3:
+                    self.log.emit(f"  ⏳ síťová chyba ({e}), zkouším znovu…")
+                    self._sleep(5 * (attempt + 1)); continue
+                raise TranslateFatal(f"Nelze se připojit ke službě: {e}")
+        raise TranslateFatal("Služba neodpovídá.")
+
+    # ── jednotlivé služby ────────────────────────────────────────────────────
+    def _translate_text(self, text, src, dst):
+        """Google Translate neoficiální endpoint (bez klíče)."""
         if len(text) > 4500:
-            # Rozděl na věty a přelož po částech
             parts = text.split("\n")
             result_parts = []
             chunk = ""
@@ -5360,32 +5569,160 @@ class SubtitleTranslateWorker(QThread):
         return self._translate_chunk(text, src, dst)
 
     def _translate_chunk(self, text, src, dst):
-        """Přeloží jeden chunk textu."""
-        import urllib.request, urllib.parse, json as _json
-
-        params = urllib.parse.urlencode({
-            "client": "gtx",
-            "sl": src,
-            "tl": dst,
-            "dt": "t",
-            "q": text,
-        })
+        import urllib.parse
+        params = urllib.parse.urlencode({"client": "gtx", "sl": src, "tl": dst, "dt": "t", "q": text})
         url = f"https://translate.googleapis.com/translate_a/single?{params}"
         req = urllib.request.Request(url, headers={
-            "User-Agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36",
-        })
+            "User-Agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36"})
         with urllib.request.urlopen(req, timeout=15) as r:
-            data = _json.loads(r.read().decode("utf-8"))
-        # Výsledek: [[["přeloženo","originál",...],...],...]
-        translated = ""
-        for item in data[0]:
-            if item[0]:
-                translated += item[0]
-        return translated
+            data = json.loads(r.read().decode("utf-8"))
+        return "".join(item[0] for item in data[0] if item[0])
+
+    def _batch_google(self, texts):
+        SEP = " ||| "
+        res = self._retry(lambda: self._translate_text(SEP.join(texts), self.src_lang, self.dst_lang))
+        parts = [p.strip() for p in res.split("|||")]
+        if len(parts) != len(texts):               # služba sloučila části – přeložit po jednom
+            self.log.emit("  ⚠ Google sloučil titulky, překládám po jednom")
+            parts = [self._retry(lambda t=t: self._translate_chunk(t, self.src_lang, self.dst_lang))
+                     for t in texts]
+        return parts
+
+    def _batch_deepl(self, texts):
+        key = self.cfg.get("key", "").strip()
+        host = "https://api-free.deepl.com" if key.endswith(":fx") else "https://api.deepl.com"
+        body = {"text": [t.replace("\n", " ") for t in texts],
+                "target_lang": DEEPL_TARGET.get(self.dst_lang, self.dst_lang.upper()),
+                "preserve_formatting": True, "tag_handling": "html"}
+        if self.src_lang != "auto":
+            body["source_lang"] = self.src_lang.split("-")[0].upper()
+        if self.title: body["context"] = self.title
+        d = self._retry(lambda: _http_json(host + "/v2/translate", body,
+                                           {"Authorization": f"DeepL-Auth-Key {key}"}))
+        out = [x["text"] for x in d["translations"]]
+        if len(out) != len(texts): raise TranslateFatal("DeepL vrátil jiný počet titulků.")
+        return out
+
+    def _llm_call(self, system, user):
+        c = self.cfg
+        if self.engine == "gemini":
+            model = c.get("model") or TRANSLATE_MODELS["gemini"][0]
+            url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
+            body = {"systemInstruction": {"parts": [{"text": system}]},
+                    "contents": [{"role": "user", "parts": [{"text": user}]}],
+                    "generationConfig": {"temperature": 0.3, "responseMimeType": "application/json"}}
+            d = self._retry(lambda: _http_json(url, body, {"x-goog-api-key": c.get("key", "").strip()}))
+            try:
+                parts = d["candidates"][0]["content"]["parts"]
+                return "".join(p.get("text", "") for p in parts if not p.get("thought"))
+            except (KeyError, IndexError):
+                reason = (d.get("promptFeedback") or {}).get("blockReason") or "prázdná odpověď"
+                raise ValueError(f"Gemini: {reason}")
+        base = c.get("base_url", "").rstrip("/")
+        headers = {}
+        if c.get("key", "").strip(): headers["Authorization"] = "Bearer " + c["key"].strip()
+        body = {"model": c.get("model", ""), "temperature": 0.3,
+                "messages": [{"role": "system", "content": system},
+                             {"role": "user", "content": user}]}
+        d = self._retry(lambda: _http_json(base + "/chat/completions", body, headers, timeout=180))
+        return d["choices"][0]["message"]["content"] or ""
+
+    def _batch_llm(self, ids, texts, context):
+        system = _llm_system(self.src_lang, self.dst_lang, self.title, self.cfg.get("note", ""))
+        def ask(sub_ids, sub_texts, ctx):
+            user = json.dumps({
+                "context": [{"id": i, "src": s, "t": t} for i, s, t in ctx],
+                "translate": [{"id": i, "t": t} for i, t in zip(sub_ids, sub_texts)]},
+                ensure_ascii=False)
+            try:
+                return _parse_llm_json(self._llm_call(system, user))
+            except (ValueError, KeyError) as e:
+                self.log.emit(f"  ⚠ neplatná odpověď AI ({e}), zkouším znovu")
+                return {}
+        got = ask(ids, texts, context)
+        missing = [(i, t) for i, t in zip(ids, texts) if not got.get(i, "").strip()]
+        if missing:                                  # druhý pokus jen pro chybějící
+            got2 = ask([m[0] for m in missing], [m[1] for m in missing], context)
+            got.update({k: v for k, v in got2.items() if v.strip()})
+        out = []
+        for i, t in zip(ids, texts):
+            v = got.get(i, "").strip()
+            if not v:                                # poslední záchrana – Google
+                if not self.allow_fallback:
+                    raise TranslateFatal("Služba odpověděla, ale ne ve správném formátu – zkus jiný model.")
+                try:
+                    v = self._retry(lambda t=t: self._translate_chunk(t, self.src_lang, self.dst_lang))
+                    self.log.emit(f"  ⚠ titulek {i}: AI nevrátila překlad, použit Google")
+                except Exception:
+                    v = t
+            out.append(v)
+        return out
+
+    def _translate_batch(self, ids, texts, context):
+        if self.engine == "google": return self._batch_google(texts)
+        if self.engine == "deepl":  return self._batch_deepl(texts)
+        return self._batch_llm(ids, texts, context)
+
+    # ── cache (aby šlo po vyčerpání limitu navázat) ──────────────────────────
+    def _ckey(self, text):
+        raw = f"{self.engine}|{self.cfg.get('model','')}|{self.src_lang}|{self.dst_lang}|{text}"
+        return hashlib.sha1(raw.encode("utf-8")).hexdigest()
+
+    def _cache_path(self):
+        return _config_dir() / "translate_cache.json"
+
+    def _load_cache(self):
+        try: self.cache = json.loads(self._cache_path().read_text(encoding="utf-8"))
+        except Exception: self.cache = {}
+
+    def _save_cache(self):
+        try:
+            if len(self.cache) > 60000:
+                self.cache = dict(list(self.cache.items())[-40000:])
+            self._cache_path().write_text(json.dumps(self.cache, ensure_ascii=False), encoding="utf-8")
+        except Exception:
+            pass
+
+    def translate_texts(self, texts, title=""):
+        """Přeloží seznam titulků (po dávkách, s kontextem). Vrací seznam přeložených textů."""
+        self.title = title
+        n = len(texts)
+        out = [None] * n
+        for i, t in enumerate(texts):
+            if not re.search(r"\w", re.sub(r"<[^>]+>", "", t)):    # jen ♪ / značky – nepřekládat
+                out[i] = t
+            elif self._ckey(t) in self.cache:
+                out[i] = self.cache[self._ckey(t)]
+        todo = [i for i in range(n) if out[i] is None]
+        cached = sum(1 for i in range(n) if out[i] is not None and out[i] != texts[i])
+        skipped = n - len(todo)
+        if cached: self.log.emit(f"  ↻ {cached} titulků už je přeloženo (paměť překladů)")
+        size = self.BATCH.get(self.engine, 40)
+        done = skipped
+        for s in range(0, len(todo), size):
+            if self._stop: break
+            idxs = todo[s:s+size]
+            ctx = []
+            first = idxs[0]
+            j = first - 1
+            while j >= 0 and len(ctx) < self.CONTEXT_CUES:
+                if out[j] is not None and re.search(r"\w", texts[j]):
+                    ctx.append((j + 1, texts[j], out[j]))
+                j -= 1
+            ctx.reverse()
+            res = self._translate_batch([i + 1 for i in idxs], [texts[i] for i in idxs], ctx)
+            for i, r in zip(idxs, res):
+                out[i] = r
+                self.cache[self._ckey(texts[i])] = r
+            self._save_cache()
+            done += len(idxs)
+            self.cue_progress.emit(done, n)
+            self.log.emit(f"  ✓ titulky {idxs[0]+1}–{idxs[-1]+1} z {n}")
+        return [o if o is not None else texts[i] for i, o in enumerate(out)]
 
     def _parse_srt(self, content):
         """Parsuje SRT soubor do seznamu [(idx, čas, text), ...]."""
-        import re
+        content = content.lstrip("\ufeff").replace("\r\n", "\n").replace("\r", "\n")
         blocks = re.split(r"\n\s*\n", content.strip())
         result = []
         for block in blocks:
@@ -5406,72 +5743,47 @@ class SubtitleTranslateWorker(QThread):
         return "\n".join(parts)
 
     def run(self):
-        import time
         ok = fail = 0
         total = len(self.files)
-
+        self._load_cache()
+        self.title = ""
         for file_idx, src_path in enumerate(self.files):
             if self._stop: break
             self.progress.emit(file_idx, total)
             fname = Path(src_path).name
             self.log.emit(f"▶ {fname}")
-
             try:
-                # Načti SRT
-                raw = open(src_path, encoding="utf-8", errors="replace").read()
+                raw = open(src_path, encoding="utf-8-sig", errors="replace").read()
                 blocks = self._parse_srt(raw)
                 if not blocks:
-                    self.log.emit(f"  ⚠ Prázdný nebo neplatný SRT soubor")
+                    self.log.emit("  ⚠ Prázdný nebo neplatný SRT soubor")
                     fail += 1; self.file_done.emit(src_path, False); continue
-
                 self.log.emit(f"  {len(blocks)} titulkových bloků")
-
-                # Přelož text každého bloku
-                # Optimalizace: sloučíme texty s oddělovačem a přeložíme naráz
-                SEPARATOR = " ||| "
-                texts     = [b[2] for b in blocks]
-
-                # Přelož po dávkách 50 bloků
-                translated_texts = []
-                batch_size = 50
-                for i in range(0, len(texts), batch_size):
-                    if self._stop: break
-                    batch  = texts[i:i+batch_size]
-                    joined = SEPARATOR.join(batch)
-                    try:
-                        result = self._translate_text(joined,
-                                                      self.src_lang, self.dst_lang)
-                        parts  = result.split(SEPARATOR)
-                        # Pokud Google sloučil části, doplň chybějící
-                        while len(parts) < len(batch):
-                            parts.append(batch[len(parts)])
-                        translated_texts.extend(parts[:len(batch)])
-                        self.log.emit(f"  ✓ bloky {i+1}–{min(i+batch_size, len(texts))}")
-                        time.sleep(0.3)  # rate limiting
-                    except Exception as e:
-                        self.log.emit(f"  ❌ Chyba překladu bloku {i}: {e}")
-                        translated_texts.extend(batch)  # fallback: originál
-
+                title = self.cfg.get("title") or _guess_title(src_path)
+                texts = [b[2] for b in blocks]
+                translated = self.translate_texts(texts, title)
                 if self._stop: break
+                translated = [_rewrap(t) for t in translated]
+                new_srt = self._build_srt([(b[0], b[1], t) for b, t in zip(blocks, translated)])
 
-                # Sestav nový SRT
-                new_blocks = [(b[0], b[1], t)
-                              for b, t in zip(blocks, translated_texts)]
-                new_srt = self._build_srt(new_blocks)
-
-                # Ulož
                 stem = Path(src_path).stem
                 dst_dir = self.out_dir or str(Path(src_path).parent)
                 os.makedirs(dst_dir, exist_ok=True)
-                out_path = str(Path(dst_dir) /
-                               f"{stem}{self.suffix}_{self.dst_lang}.srt")
+                out_path = str(Path(dst_dir) / f"{stem}{self.suffix}_{self.dst_lang}.srt")
+                if os.path.abspath(out_path) == os.path.abspath(src_path):
+                    out_path = out_path[:-4] + "_new.srt"
                 with open(out_path, "w", encoding="utf-8") as f:
                     f.write(new_srt)
-
                 self.log.emit(f"  ✅ Uloženo: {Path(out_path).name}")
                 ok += 1
                 self.file_done.emit(src_path, True)
-
+            except TranslateFatal as e:
+                if self._stop: break
+                self.log.emit(f"  ❌ {e}")
+                fail += 1
+                self.file_done.emit(src_path, False)
+                if "klíč" in str(e) or "kvóta" in str(e) or "limit" in str(e) or "Model" in str(e):
+                    fail += total - file_idx - 1; break      # další soubory by selhaly stejně
             except Exception as e:
                 self.log.emit(f"  ❌ Chyba: {e}")
                 fail += 1
@@ -5479,6 +5791,17 @@ class SubtitleTranslateWorker(QThread):
 
         self.progress.emit(total, total)
         self.all_done.emit(ok, fail)
+
+
+class _FnThread(QThread):
+    """Spustí funkci mimo GUI vlákno; výsledek vrátí signálem."""
+    done = pyqtSignal(bool, str)
+    def __init__(self, fn):
+        super().__init__(); self.fn = fn
+    def run(self):
+        try: self.done.emit(True, str(self.fn()))
+        except TranslateFatal as e: self.done.emit(False, str(e))
+        except Exception as e: self.done.emit(False, str(e))
 
 
 class SubtitleTranslatePage(QWidget):
@@ -5492,7 +5815,7 @@ class SubtitleTranslatePage(QWidget):
         lay = QVBoxLayout(self)
         lay.setContentsMargins(0,0,0,0); lay.setSpacing(0)
         lay.addWidget(page_header("🌍 Překlad titulků",
-            "Překlad SRT titulků do libovolného jazyka  •  Google Translate  •  bez API klíče"))
+            "Přirozený překlad SRT titulků  •  Gemini AI  •  DeepL  •  Groq / Ollama  •  Google"))
 
         content = QWidget()
         cl = QVBoxLayout(content)
@@ -5562,6 +5885,45 @@ class SubtitleTranslatePage(QWidget):
         right.setContentsMargins(4,8,8,8); right.setSpacing(8)
         right.setAlignment(Qt.AlignmentFlag.AlignTop)
 
+        # Překladač
+        grp_eng = QGroupBox("Překladač")
+        ge = QGridLayout(grp_eng)
+        ge.setSpacing(8); ge.setContentsMargins(10,12,10,10)
+        ge.setColumnStretch(1,1); ge.setColumnMinimumWidth(0,100)
+        self.combo_engine = QComboBox()
+        for eid, label in TRANSLATE_ENGINES:
+            self.combo_engine.addItem(label, eid)
+        self.lbl_help = QLabel(); self.lbl_help.setObjectName("muted")
+        self.lbl_help.setWordWrap(True); self.lbl_help.setOpenExternalLinks(True)
+        self.combo_preset = QComboBox()
+        for name, _u, _m in OPENAI_PRESETS: self.combo_preset.addItem(name)
+        self.edit_base = QLineEdit(); self.edit_base.setPlaceholderText("https://…/v1")
+        self.edit_key = QLineEdit(); self.edit_key.setEchoMode(QLineEdit.EchoMode.Password)
+        self.edit_key.setPlaceholderText("API klíč (uložen jen u tebe v počítači)")
+        self.combo_model = QComboBox(); self.combo_model.setEditable(True)
+        self.combo_model.setToolTip("Název modelu. Nabídky se časem mění – aktuální najdeš u poskytovatele.")
+        self.edit_note = QLineEdit()
+        self.edit_note.setPlaceholderText("např. komedie, postavy si tykají, Dr. House")
+        self.edit_note.setToolTip("Volitelná poznámka pro AI: žánr, jména, zvláštní výrazy, styl (tykání/vykání).\n"
+                                  "Pomáhá k přirozenějšímu překladu. Pro DeepL se nepoužívá.")
+        self.btn_test = QPushButton("🔌 Otestovat spojení")
+        self.btn_test.clicked.connect(self._test_engine)
+        self.lbl_test = QLabel(""); self.lbl_test.setWordWrap(True); self.lbl_test.setObjectName("muted")
+        self._eng_rows = {}
+        def _row(r, name, w):
+            lab = QLabel(name); ge.addWidget(lab, r, 0); ge.addWidget(w, r, 1)
+            self._eng_rows[name] = (lab, w)
+        ge.addWidget(self.combo_engine, 0, 0, 1, 2)
+        ge.addWidget(self.lbl_help, 1, 0, 1, 2)
+        _row(2, "Poskytovatel:", self.combo_preset)
+        _row(3, "Adresa API:", self.edit_base)
+        _row(4, "API klíč:", self.edit_key)
+        _row(5, "Model:", self.combo_model)
+        _row(6, "Poznámka:", self.edit_note)
+        ge.addWidget(self.btn_test, 7, 0, 1, 2)
+        ge.addWidget(self.lbl_test, 8, 0, 1, 2)
+        right.addWidget(grp_eng)
+
         # Jazyk zdroje
         grp_lang = QGroupBox("Jazyky překladu")
         gl = QGridLayout(grp_lang)
@@ -5572,7 +5934,7 @@ class SubtitleTranslatePage(QWidget):
         self.combo_src.addItem("Automaticky (detect)")
         for label in SubtitleTranslateWorker.LANGUAGES:
             self.combo_src.addItem(label)
-        self.combo_src.setToolTip("Jazyk zdrojových titulků\nAutomaticky = Google detekuje jazyk")
+        self.combo_src.setToolTip("Jazyk zdrojových titulků\nAutomaticky = služba jazyk pozná sama")
 
 
         self.combo_dst = QComboBox()
@@ -5609,13 +5971,13 @@ class SubtitleTranslatePage(QWidget):
         gi = QVBoxLayout(grp_info)
         gi.setContentsMargins(10,12,10,10); gi.setSpacing(4)
         info = QLabel(
-            "Překlad probíhá přes Google Translate\n"
-            "bez nutnosti API klíče.\n\n"
-            "Titulky se překládají po dávkách\n"
-            "50 bloků s pauzou 0.3s.\n\n"
-            "Vyžaduje připojení k internetu.\n\n"
-            "⚠ Pro velké soubory může\n"
-            "překlad trvat několik minut."
+            "AI překladače (Gemini, Groq…) čtou okolní titulky,\n"
+            "drží jména i tykání/vykání a píší hovorovou řečí.\n"
+            "Delší řádky se automaticky zalomí na max. 2 řádky.\n\n"
+            "Hotové titulky se pamatují: když dojde denní limit\n"
+            "zdarma, příště se naváže tam, kde to skončilo.\n\n"
+            "Zdarma limity: Gemini ≈ stovky požadavků denně\n"
+            "(film ≈ 40 požadavků), DeepL 500 000 znaků/měs."
         )
         info.setObjectName("muted")
         info.setWordWrap(True)
@@ -5636,6 +5998,112 @@ class SubtitleTranslatePage(QWidget):
         splitter.setSizes([700, 380])
         cl.addWidget(splitter)
         lay.addWidget(content)
+
+        self._ts = load_translate_settings()
+        self.combo_engine.currentIndexChanged.connect(self._on_engine_changed)
+        self.combo_preset.currentIndexChanged.connect(self._on_preset_changed)
+        eng = self._ts.get("engine", "gemini")
+        i = max(0, self.combo_engine.findData(eng))
+        self.combo_engine.setCurrentIndex(i)
+        self.edit_note.setText(self._ts.get("note", ""))
+        self._engine_loaded = None
+        self._on_engine_changed()
+
+    # ── Nastavení překladače ─────────────────────────────────────────────────
+    def _eng(self):
+        return self.combo_engine.currentData() or "google"
+
+    def _store_current(self):
+        eng = self._engine_loaded
+        if not eng: return
+        e = self._ts.setdefault("engines", {}).setdefault(eng, {})
+        e["key"] = self.edit_key.text().strip()
+        e["model"] = self.combo_model.currentText().strip()
+        if eng == "openai":
+            e["base_url"] = self.edit_base.text().strip()
+            e["preset"] = self.combo_preset.currentIndex()
+
+    def _on_engine_changed(self, *_):
+        self._store_current()
+        eng = self._eng()
+        self._engine_loaded = eng
+        e = self._ts.get("engines", {}).get(eng, {})
+        self.lbl_help.setText(TRANSLATE_HELP.get(eng, ""))
+        self.edit_key.setText(e.get("key", ""))
+        self.combo_model.blockSignals(True); self.combo_model.clear()
+        if eng == "gemini":
+            self.combo_model.addItems(TRANSLATE_MODELS["gemini"])
+            self.combo_model.setCurrentText(e.get("model") or TRANSLATE_MODELS["gemini"][0])
+        elif eng == "openai":
+            p = e.get("preset", 0)
+            self.combo_preset.blockSignals(True); self.combo_preset.setCurrentIndex(p); self.combo_preset.blockSignals(False)
+            self.combo_model.addItems([m for _n, _u, m in OPENAI_PRESETS if m])
+            self.combo_model.setCurrentText(e.get("model") or OPENAI_PRESETS[p][2])
+            self.edit_base.setText(e.get("base_url") or OPENAI_PRESETS[p][1])
+        self.combo_model.blockSignals(False)
+        show = {"Poskytovatel:": eng == "openai", "Adresa API:": eng == "openai",
+                "API klíč:": eng in ("gemini", "deepl", "openai"),
+                "Model:": eng in ("gemini", "openai"),
+                "Poznámka:": eng in ("gemini", "openai")}
+        for name, (lab, w) in self._eng_rows.items():
+            lab.setVisible(show[name]); w.setVisible(show[name])
+        self.btn_test.setVisible(eng != "google")
+        self.lbl_test.setText("")
+
+    def _on_preset_changed(self, i):
+        if self._eng() != "openai": return
+        _n, url, model = OPENAI_PRESETS[i]
+        if url: self.edit_base.setText(url)
+        if model: self.combo_model.setCurrentText(model)
+
+    def _engine_cfg(self):
+        eng = self._eng()
+        cfg = {"engine": eng, "key": self.edit_key.text().strip(),
+               "model": self.combo_model.currentText().strip(),
+               "base_url": self.edit_base.text().strip(), "note": self.edit_note.text().strip()}
+        return cfg
+
+    def _save_settings(self):
+        self._store_current()
+        self._ts["engine"] = self._eng()
+        self._ts["note"] = self.edit_note.text().strip()
+        save_translate_settings(self._ts)
+
+    def _check_cfg(self, cfg):
+        eng = cfg["engine"]
+        local = "localhost" in cfg["base_url"] or "127.0.0.1" in cfg["base_url"]
+        if eng in ("gemini", "deepl") and not cfg["key"]:
+            return "Vlož API klíč (odkaz je v nabídce výše, získání je zdarma)."
+        if eng == "openai":
+            if not cfg["base_url"]: return "Vyplň adresu API."
+            if not cfg["model"]: return "Vyplň název modelu."
+            if not cfg["key"] and not local: return "Vlož API klíč."
+        return None
+
+    def _test_engine(self):
+        cfg = self._engine_cfg()
+        err = self._check_cfg(cfg)
+        if err:
+            self.lbl_test.setText("⚠ " + err); return
+        self._save_settings()
+        dst_text = self.combo_dst.currentText()
+        dst = SubtitleTranslateWorker.LANGUAGES.get(dst_text, "cs")
+        self.btn_test.setEnabled(False); self.lbl_test.setText("Zkouším…")
+        def job():
+            w = SubtitleTranslateWorker([], "en", dst, "", "", cfg)
+            w.interval = 0; w.title = ""; w.allow_fallback = False
+            msgs = []
+            w.log.connect(msgs.append)
+            out = w._translate_batch([1, 2], ["Where have you been? I was worried sick.",
+                                              "Oh, come on! Don't give me that look."], [])
+            return " / ".join(out)
+        self._test_thread = _FnThread(job)
+        self._test_thread.done.connect(self._on_test_done)
+        self._test_thread.start()
+
+    def _on_test_done(self, ok, msg):
+        self.btn_test.setEnabled(True)
+        self.lbl_test.setText(("✅ Funguje: " if ok else "❌ ") + msg)
 
     # ── Soubory ──────────────────────────────────────────────────────────────
     def _add_files(self):
@@ -5697,6 +6165,12 @@ class SubtitleTranslatePage(QWidget):
             QMessageBox.warning(self, "Stejný jazyk",
                 "Zdrojový a cílový jazyk jsou stejné."); return
 
+        cfg = self._engine_cfg()
+        err = self._check_cfg(cfg)
+        if err:
+            QMessageBox.warning(self, "Nastavení překladače", err); return
+        self._save_settings()
+
         # Výstupní složka
         out_dir = "" if self.chk_beside.isChecked() else self._get_outdir()
         suffix  = self.suffix_edit.text() or "_translated"
@@ -5706,11 +6180,13 @@ class SubtitleTranslatePage(QWidget):
         self.prog.setMaximum(len(self.files))
         self.btn_start.setEnabled(False)
         self.btn_stop.setEnabled(True)
-        self.log_box.append(f"Překlad {src_text} → {dst_text}")
+        self.log_box.append(f"Překlad {src_text} → {dst_text}  ({self.combo_engine.currentText()})")
         self.log_box.append(f"{len(self.files)} souborů\n")
 
         self.worker = SubtitleTranslateWorker(
-            self.files, src_lang, dst_lang, out_dir, suffix)
+            self.files, src_lang, dst_lang, out_dir, suffix, cfg)
+        self.worker.cue_progress.connect(
+            lambda d, n: self.prog_lbl.setText(f"{d}/{n} titulků"))
         self.worker.progress.connect(
             lambda cur, tot: (
                 self.prog.setValue(cur),
